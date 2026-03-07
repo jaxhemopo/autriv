@@ -1,0 +1,120 @@
+{
+  "expo": {
+    "name": "Autriv",
+    "owner": "jaxhemopo",
+    "slug": "autriv",
+    "version": "1.0.1",
+    "orientation": "portrait",
+    "icon": "./assets/autriv_tile.png",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "scheme": "autriv",
+    "sdkVersion": "54.0.0",
+    "splash": {
+      "image": "./assets/autriv_splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#1A1A1A"
+    },
+    "plugins": [
+      [
+        "react-native-permissions",
+        {
+          "permissions": [
+            "android.permission.CAMERA",
+            "android.permission.ACTIVITY_RECOGNITION",
+            "android.permission.BODY_SENSORS",
+            "android.permission.VIBRATE",
+            "android.permission.WAKE_LOCK",
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.health.READ_STEPS",
+            "android.permission.health.READ_RECORDS"
+          ]
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 26
+          }
+        }
+      ],
+      "react-native-health",
+      "react-native-health-connect"
+    ],
+    "updates": {
+      "enabled": true,
+      "fallbackToCacheTimeout": 0
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "buildNumber": "7",
+      "bundleIdentifier": "com.autriv.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "This app uses the camera to scan barcodes and analyze food photos for nutrition tracking.",
+        "NSHealthShareUsageDescription": "Autriv uses your activity data to provide personalized weekly direction and adjust your nutrition targets based on real energy output.",
+        "NSHealthUpdateUsageDescription": "Autriv logs your completed training volume to help you monitor long-term recovery and progress.",
+        "NSMicrophoneUsageDescription": "This app may use the microphone for voice input features.",
+        "NSLocationWhenInUseUsageDescription": "This app may use location for workout tracking.",
+        "NSMotionUsageDescription": "This app uses motion data for activity tracking and fitness metrics.",
+        "NSFaceIDUsageDescription": "This app may use Face ID for secure authentication.",
+        "NSPhotoLibraryUsageDescription": "This app needs access to your photo library to select food photos for analysis.",
+        "NSPhotoLibraryAddUsageDescription": "This app needs access to save photos to your library.",
+        "NSSpeechRecognitionUsageDescription": "This app may use speech recognition for voice input features when logging meals.",
+        "NSUserTrackingUsageDescription": "This app may request permission to track you across apps and websites to provide personalized nutrition recommendations.",
+        "NSContactsUsageDescription": "This app may access contacts to help you share nutrition goals with friends and family.",
+        "NSBluetoothAlwaysUsageDescription": "This app may use Bluetooth to connect with fitness devices for activity tracking.",
+        "NSBluetoothPeripheralUsageDescription": "This app may use Bluetooth to connect with fitness devices for activity tracking.",
+        "CFBundleURLTypes": [
+          {
+            "CFBundleURLName": "autriv",
+            "CFBundleURLSchemes": [
+              "autriv"
+            ]
+          }
+        ],
+        "UIBackgroundModes": [
+          "remote-notification"
+        ],
+        "ITSAppUsesNonExemptEncryption": false
+      },
+      "appleTeamId": "NT777YD3R6"
+    },
+    "android": {
+      "package": "com.autriv.app",
+      "versionCode": 1,
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "autriv"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
+      ],
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.ACTIVITY_RECOGNITION",
+        "android.permission.BODY_SENSORS",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ]
+    },
+    "extra": {
+      "eas": {
+        "projectId": "84b8c91d-0f6a-44b9-ab32-17dbc2f30307"
+      }
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    }
+  }
+}
