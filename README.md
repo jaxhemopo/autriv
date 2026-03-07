@@ -1,88 +1,64 @@
-# Autriv
+# ⚡ Autriv: AI-Powered Fitness & Nutrition
 
-https://apps.apple.com/jp/app/autriv/id6757311791?l=en-US
+[![App Store](https://img.shields.io/badge/App_Store-Live-blue?style=for-the-badge&logo=apple)](https://apps.apple.com/jp/app/autriv/id6757311791?l=en-US)
 
-**Autriv** is a next-generation fitness and nutrition companion designed to replace friction with intelligence. By leveraging multimodal AI (Vision + LLM), it allows users to effortlessly track their nutrition by simply taking photos or describing meals, and provides an adaptive workout engine that evolves with a user's progress.
+**Autriv** is a next-gen fitness and nutrition app built to replace the friction of manual tracking with intelligence. I built this to solve a simple problem: manual logging is slow and most workout apps don't evolve with you. 
 
-## 🚀 Features
+By combining **GPT-4o Vision** with a **Serverless Edge architecture**, Autriv turns a photo of your meal into macro data and builds workout protocols that adapt based on how you actually perform.
 
-### 🍎 AI-Powered Nutrition Tracking
-- **Vision Analysis**: Snap a photo of any meal. Trueform uses GPT-4o Vision to identify ingredients, estimate portion sizes (volumetrics), and calculate macros.
-- **Natural Language Logging**: simply speak or type "Chicken and rice with broccoli", and the app parses it into structural nutritional data.
-- **Smart Fallbacks**: Automatically cross-references AI estimates with verifiable data from **OpenFoodFacts** and internal databases.
-- **History & Favorites**: Smart caching of recent meals for one-tap logging.
+---
 
-### 🏋️ Adaptive Workout Engine
-- **Dynamic Plans**: Follow structured programs (e.g., "Anabolic Foundation") that track your progress.
-- **Workout Generator**: Generate custom workouts on the fly based on available time and equipment.
-- **Progressive Overload**: Automatically tracks sets, reps, and RPE to ensure consistent gains.
+## 🏛️ The System
 
-### 📊 Data & Analytics
-- **Visualizations**: Beautiful, animated charts for weight trends, macro adherence, and workout consistency using `react-native-gifted-charts`.
-- **Premium UX**: 60fps animations with `react-native-reanimated` and `Skia` for a fluid, native feel.
+Autriv runs on a modern, decoupled stack built for speed:
 
-## 🛠 Tech Stack
+- **Frontend**: React Native (Expo) with a reactive engine for 60fps performance.
+- **Backend**: Supabase (Postgres + Auth + Realtime).
+- **AI Logic**: Supabase Edge Functions routing to OpenAI’s multimodal models.
+- **Data**: Verified cross-referencing via **OpenFoodFacts**.
 
-- **Mobile Framework**: React Native (0.81) / Expo (SDK 54)
-- **Language**: JavaScript / TypeScript
-- **Backend**: Supabase (PostgreSQL, Auth, Realtime)
-- **AI & Compute**: Supabase Edge Functions (routing to OpenAI GPT-4o)
-- **State/Storage**: React Context + AsyncStorage (Offline-first architecture)
-- **UI Libraries**:
-  - `react-native-reanimated`
-  - `@shopify/react-native-skia`
-  - `react-native-paper`
+---
 
-## 🏁 Getting Started
+## 🏭 Core Features
 
-### Prerequisites
-- Node.js
-- Expo CLI (`npm install -g expo-cli`)
-- iOS Simulator or Android Emulator (or a physical device with Expo Go)
+### 🍎 1. AI Nutrition Tracking
+No more searching for "chicken breast" in a database of 10,000 entries.
+- **Vision**: Snap a photo. The app uses GPT-4o to identify ingredients, estimate portions, and calculate macros.
+- **Voice/Text**: Just say "I had a protein shake and a banana," and the app parses it into structural data.
+- **Verification**: It double-checks AI estimates against real food databases to keep the numbers accurate.
 
-### Installation
+### 🏋️ 2. Adaptive Training Engine
+A workout engine that actually understands progressive overload.
+- **Dynamic Plans**: Programs like "Anabolic Foundation" that track your volume and intensity.
+- **On-the-Fly Generator**: If you're short on time or equipment, the app builds a custom session instantly.
+- **Offline-First**: Built with React Context and AsyncStorage so it works in basement gyms with zero signal.
 
-1. **Clone the repository**
-   ```bash
-   ```bash
-   git clone https://github.com/autriv/autriv.git
-   cd autriv
-   ```
+### 📊 3. Performance UI
+If a fitness app feels laggy, it’s useless. 
+- **Skia Graphics**: High-performance, GPU-accelerated charts for weight and macro trends.
+- **Smooth Animations**: 60fps transitions using `react-native-reanimated`.
 
-2. **Install dependencies**
-   ```bash
-   npm install
-   ```
+---
 
-3. **Environment Setup**
-   Create a `.env` file in the root directory with your Supabase and App credentials:
-   ```env
-   SUPABASE_URL=your_supabase_url
-   SUPABASE_ANON_KEY=your_supabase_anon_key
-   ```
-   *(Note: See `.env.example` if available)*
+## 🛠️ Technical Stack
 
-4. **Run the Project**
-   ```bash
-   npx expo start
-   ```
-   - Press `i` to run on iOS Simulator
-   - Press `a` to run on Android Emulator
-   - Scan QR code with Expo Go on physical device
+| Layer | Technology |
+| :--- | :--- |
+| **Mobile** | React Native / Expo (SDK 54) |
+| **Language** | TypeScript |
+| **Database** | PostgreSQL (Supabase) |
+| **Logic** | Supabase Edge Functions (Deno) |
+| **AI** | OpenAI GPT-4o Vision & Chat |
+| **UI** | Skia, Reanimated, React Native Paper |
 
-## 📂 Project Structure
+---
 
-- **/screens**: Main application screens (Nutrition, Training, Profile, etc.)
-- **/components**: Reusable UI components.
-- **/services**: Core business logic and external API handlers (AI Service, Food Database, etc.).
-- **/supabase**: Edge functions and database types.
-- **/context**: Global state management (UserContext, etc.).
-- **/assets**: Static images and fonts.
+## 📋 Engineering Breakdown
 
-## 🤝 Contribution
-
-This project is currently in active development.
+- **Shipping**: Managed the full lifecycle from an idea to a **Live App Store Deployment**.
+- **AI Integration**: Built the prompt chains and vision pipelines to handle unstructured data.
+- **System Design**: Designed a scalable, serverless backend that handles heavy AI tasks at the edge.
+- **Performance**: Optimized the app for fluid UI/UX even when handling large biometric datasets.
 
 ---
 *Built by [Jackson Hemopo](https://github.com/jaxhemopo)*
-
