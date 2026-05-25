@@ -3,11 +3,6 @@ import 'react-native-url-polyfill/auto';
 import { SUPABASE } from './config/AppConfig';
 import LargeSecureStore from './utils/LargeSecureStore';
 
-console.log('Supabase Configuration:', {
-  url: SUPABASE.URL,
-  key: SUPABASE.PUBLISHABLE_KEY ? 'Key loaded' : 'No key found'
-});
-
 export const supabase = createClient(
   SUPABASE.URL,
   SUPABASE.PUBLISHABLE_KEY,
