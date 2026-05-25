@@ -45,6 +45,18 @@ import { useUser } from './context/UserContext';
 import BadgeEarnedModal from './components/shared/BadgeEarnedModal';
 import WeeklyReviewModal from './components/shared/WeeklyReviewModal';
 import { navigationRef } from './utils/NavigationService';
+import * as Sentry from '@sentry/react-native';
+
+// Crash + error reporting. No-ops until EXPO_PUBLIC_SENTRY_DSN is set, and only
+// reports from production builds so dev noise never reaches the dashboard.
+Sentry.init({
+  dsn: process.env.EXPO_PUBLIC_SENTRY_DSN,
+  enabled: !!process.env.EXPO_PUBLIC_SENTRY_DSN && !__DEV__,
+  // Performance tracing sample rate; tune down if event volume gets noisy.
+  tracesSampleRate: 0.2,
+  // Don't attach IPs / cookies / user identifiers by default.
+  sendDefaultPii: false,
+});
 
 const Tab = createBottomTabNavigator();
 const LogStack = createStackNavigator();
@@ -415,7 +427,7 @@ function AppContent() {
   );
 }
 
-export default function App() {
+function App() {
   return (
     <ThemeProvider>
       <PaperProvider>
@@ -424,6 +436,9 @@ export default function App() {
     </ThemeProvider>
   );
 }
+
+// Sentry.wrap enables native crash + touch/navigation breadcrumb capture.
+export default Sentry.wrap(App);
 
 const styles = StyleSheet.create({
   plusButtonContainer: {
