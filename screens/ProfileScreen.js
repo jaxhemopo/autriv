@@ -374,7 +374,7 @@ Thank you!`;
         <View style={styles.errorContainer}>
           <Ionicons name="warning" size={24} color="#EF4444" />
           <Text style={styles.errorText}>{error}</Text>
-          <TouchableOpacity style={styles.retryButton} onPress={fetchUserData}>
+          <TouchableOpacity style={styles.retryButton} onPress={refreshData}>
             <Text style={styles.retryButtonText}>Retry</Text>
           </TouchableOpacity>
         </View>

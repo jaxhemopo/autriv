@@ -341,7 +341,6 @@ export const UserProvider = ({ children, session }) => {
 
         return {
             bodyWeights: weights || [],
-            bodyWeights: weights || [],
             consistencyScore: calculatedConsistency || 0,
             weeklyAverages: avgStats,
             topMeals: getTopMeals(nutritionHistory || []),

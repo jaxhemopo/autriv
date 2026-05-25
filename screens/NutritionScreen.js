@@ -1467,14 +1467,6 @@ const styles = StyleSheet.create({
     elevation: 8,
     borderWidth: 0,
   },
-  chartHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    width: '100%',
-    marginBottom: 12,
-    paddingHorizontal: 4,
-  },
   macroIndicator: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1648,19 +1640,6 @@ const styles = StyleSheet.create({
   activeDot: {
     backgroundColor: '#D4AF37',
   },
-  mealCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: 12,
-    padding: 16,
-    marginTop: 5,
-    marginBottom: 5,
-    marginHorizontal: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
-    elevation: 6,
-  },
   mealCardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -1677,9 +1656,6 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '600',
     color: '#1e293b',
-  },
-  mealActionButton: {
-    padding: 4,
   },
   mealCardContent: {
     gap: 4,

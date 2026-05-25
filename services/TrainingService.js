@@ -184,7 +184,7 @@ export class TrainingService {
 
   // ===== QUICK SESSIONS =====
 
-  static async getQuickSessions(type = null, intensity = null) {
+  static async getQuickSessions(type = null, intensity = null, limit = 10) {
     try {
       let query = supabase
         .from('quick_sessions')
