@@ -64,25 +64,15 @@ export class UsageService {
     }
 
     /**
-     * Increment AI call count
+     * Records an AI call.
+     *
+     * No-op: the openai-chat edge function now atomically increments and enforces the
+     * AI limit server-side (increment_ai_call RPC). Counting here too would double-count.
+     * Kept for call-site compatibility; the displayed usage refreshes on the next
+     * getUsageLimits() (e.g. on hydration), which reads the server-updated count.
      */
     static async recordAICall(userId) {
-        try {
-            const { data, error } = await supabase.rpc('increment_ai_calls', { user_id_param: userId });
-            if (error) {
-                // Fallback if RPC doesn't exist yet
-                const limits = await this.getUsageLimits(userId);
-                const { error: updateError } = await supabase
-                    .from('usage_limits')
-                    .update({ ai_calls_today: limits.ai_calls_today + 1 })
-                    .eq('user_id', userId);
-                if (updateError) throw updateError;
-            }
-            return true;
-        } catch (error) {
-            console.error('Error recording AI call:', error);
-            return false;
-        }
+        return true;
     }
 
     /**

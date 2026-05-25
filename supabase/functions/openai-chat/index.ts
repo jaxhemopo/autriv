@@ -45,6 +45,28 @@ serve(async (req) => {
       });
     }
 
+    // Server-side rate limit (authoritative). Atomically increments the caller's
+    // daily count and rejects once the cap is hit. The client check is advisory only —
+    // this is what stops a JWT holder from looping functions.invoke directly.
+    const AI_DAILY_LIMIT = 35;
+    const { data: usage, error: usageError } = await supabaseClient.rpc('increment_ai_call', {
+      p_limit: AI_DAILY_LIMIT,
+    });
+    const usageRow = Array.isArray(usage) ? usage[0] : usage;
+    if (usageError) {
+      console.error('openai-chat: usage RPC failed', usageError);
+      return new Response(JSON.stringify({ error: 'Usage check failed' }), {
+        status: 500,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    if (!usageRow?.allowed) {
+      return new Response(JSON.stringify({ error: 'Daily AI limit reached' }), {
+        status: 429,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     // Get API key from environment (secure)
     const openaiApiKey = Deno.env.get('OPENAI_API_KEY');
     if (!openaiApiKey) {
