@@ -48,11 +48,10 @@ export class AIMealAnalysisService {
         OUTPUT: Return ONLY valid JSON.`;
       }
 
-      // Append Output Format
+      // Append Output Format (instructions only — the user's text is NOT interpolated
+      // here; it goes in a separate user message below so it can't hijack the prompt).
       systemPrompt += `
-      
-      USER TEXT: "${textInput || ''}"
-      
+
       TARGET JSON:
       {
         "success": true,
@@ -62,11 +61,17 @@ export class AIMealAnalysisService {
         ]
       }`;
 
-      const content = [{ type: 'text', text: systemPrompt }];
+      // The user's free text is data, not instructions: keep it in a user-role message
+      // and cap its length (a meal description doesn't need more than a few hundred chars).
+      const MAX_TEXT_LENGTH = 500;
+      const safeText = (textInput || '').slice(0, MAX_TEXT_LENGTH);
 
+      const userContent = [];
+      if (hasText) {
+        userContent.push({ type: 'text', text: `Meal description: ${safeText}` });
+      }
       if (hasImages) {
-
-        content.push(...imageUrls.map(url => ({
+        userContent.push(...imageUrls.map(url => ({
           type: 'image_url',
           image_url: { url }
         })));
@@ -74,7 +79,10 @@ export class AIMealAnalysisService {
 
       const requestBody = {
         model: 'gpt-4o',
-        messages: [{ role: 'user', content: content }],
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userContent }
+        ],
         max_tokens: 2048,
         temperature: 0.3
       };

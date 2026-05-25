@@ -12,22 +12,21 @@ export class IndividualFoodGPTService {
 
       if (__DEV__) console.log(`🔍 Is fixed serving: ${isFixedServing}`);
 
-      let prompt;
+      let systemPrompt;
       let macros_stored_as;
 
-      const userContext = userNotes ? `\n\nUSER NOTES: ${userNotes}` : '';
-
+      // Instructions only — the food name and user notes are supplied as DATA in a
+      // separate user-role message below, never interpolated into the instructions.
       if (isFixedServing) {
         macros_stored_as = 'per_serving';
-        // IMPROVED PROMPT: Explicitly asks for specific weight
-        prompt = `You are a nutrition expert. Provide nutrition for "${foodName}" per 1 full serving/unit.${userContext}
+        systemPrompt = `You are a nutrition expert. Provide nutrition for the food named in the user message, per 1 full serving/unit.
 
-Return JSON only. 
+Return JSON only.
 CRITICAL: Estimate the actual weight of 1 standard unit in grams (e.g. 1 slice of bread is ~30g, 1 burger is ~200g). Do not use generic defaults.
 
 Target JSON Format:
 {
-  "name": "${foodName}",
+  "name": "<the food's name>",
   "calories": 0,
   "protein": 0,
   "carbs": 0,
@@ -40,10 +39,9 @@ Target JSON Format:
 }`;
       } else {
         macros_stored_as = 'per_100g';
-        // IMPROVED PROMPT: Forces density calculation
-        prompt = `You are a nutrition expert. Provide nutrition for "${foodName}" per 100g.${userContext}
+        systemPrompt = `You are a nutrition expert. Provide nutrition for the food named in the user message, per 100g.
 
-Return JSON only. 
+Return JSON only.
 CRITICAL: Also estimate the weight of a TYPICAL serving portion in grams.
 - Leafy greens (spinach/lettuce) -> ~30g to 50g
 - Cereal/Chips/Popcorn -> ~30g to 40g
@@ -53,7 +51,7 @@ CRITICAL: Also estimate the weight of a TYPICAL serving portion in grams.
 
 Target JSON Format:
 {
-  "name": "${foodName}",
+  "name": "<the food's name>",
   "calories": 0,
   "protein": 0,
   "carbs": 0,
@@ -66,11 +64,19 @@ Target JSON Format:
 }`;
       }
 
+      // Food name + optional notes as user data, length-capped.
+      const MAX_NOTES_LENGTH = 300;
+      const safeNotes = (userNotes || '').slice(0, MAX_NOTES_LENGTH);
+      const userMessage = `Food: ${foodName}${safeNotes ? `\nUser notes: ${safeNotes}` : ''}`;
+
       // USE SUPABASE SDK FOR INVOKE (Automatically handles Authorization)
       const { data, error } = await supabase.functions.invoke('openai-chat', {
         body: {
           model: 'gpt-4o-mini',
-          messages: [{ role: 'user', content: prompt }],
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userMessage }
+          ],
           max_tokens: 500,
           temperature: 0.1
         }
