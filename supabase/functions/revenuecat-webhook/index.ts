@@ -39,12 +39,13 @@ serve(async (req) => {
         // 2. Parse and validate the event.
         const body = await req.json().catch(() => null);
         const event = body?.event;
+        const eventId: string | undefined = event?.id;
         const eventType: string | undefined = event?.type;
         const userId: string | undefined = event?.app_user_id;
-        if (!eventType || !userId) {
+        if (!eventId || !eventType || !userId) {
             return new Response('Malformed event', { status: 400, headers: jsonHeaders });
         }
-        console.log('💎 [RevenueCat Webhook] Event:', eventType, 'for user:', userId);
+        console.log('💎 [RevenueCat Webhook] Event:', eventType, 'id:', eventId, 'for user:', userId);
 
         // 3. Map the event type to premium status.
         let isPremium: boolean;
@@ -73,14 +74,59 @@ serve(async (req) => {
             Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
         );
 
-        const { error } = await supabaseAdmin
+        // 4a. Idempotency: RevenueCat retries and can replay events. Skip ones we've
+        // already processed so a replayed INITIAL_PURCHASE can't re-flip is_premium.
+        const { data: seen, error: seenError } = await supabaseAdmin
+            .from('revenuecat_events')
+            .select('event_id')
+            .eq('event_id', eventId)
+            .maybeSingle();
+        if (seenError) {
+            console.error('💎 [RevenueCat Webhook] Idempotency lookup failed:', seenError);
+            throw seenError;
+        }
+        if (seen) {
+            console.log('💎 [RevenueCat Webhook] Duplicate event ignored:', eventId);
+            return new Response(JSON.stringify({ success: true, duplicate: true }), {
+                status: 200,
+                headers: jsonHeaders,
+            });
+        }
+
+        // 4b. Verify the user exists. app_user_id is whatever the client passed to
+        // Purchases.configure(), so never mutate a row for an unknown / spoofed id.
+        const { data: profile, error: profileError } = await supabaseAdmin
+            .from('user_profiles')
+            .select('user_id')
+            .eq('user_id', userId)
+            .maybeSingle();
+        if (profileError) {
+            console.error('💎 [RevenueCat Webhook] User lookup failed:', profileError);
+            throw profileError;
+        }
+        if (!profile) {
+            console.warn('💎 [RevenueCat Webhook] Unknown app_user_id; ignoring.');
+            return new Response('Unknown user', { status: 404, headers: jsonHeaders });
+        }
+
+        // 4c. Update premium status.
+        const { error: updateError } = await supabaseAdmin
             .from('user_profiles')
             .update({ is_premium: isPremium })
             .eq('user_id', userId);
+        if (updateError) {
+            console.error('💎 [RevenueCat Webhook] DB update failed:', updateError);
+            throw updateError;
+        }
 
-        if (error) {
-            console.error('💎 [RevenueCat Webhook] DB update failed:', error);
-            throw error;
+        // 4d. Record the event so any later replay is a no-op. The premium update has
+        // already succeeded; a failure to record only risks re-applying the same
+        // (idempotent) state, so log rather than fail the request.
+        const { error: recordError } = await supabaseAdmin
+            .from('revenuecat_events')
+            .insert({ event_id: eventId, event_type: eventType, app_user_id: userId });
+        if (recordError) {
+            console.error('💎 [RevenueCat Webhook] Failed to record event id:', recordError);
         }
 
         return new Response(JSON.stringify({ success: true, updated: isPremium }), {
@@ -88,10 +134,8 @@ serve(async (req) => {
             headers: jsonHeaders,
         });
     } catch (error) {
+        // Log the detail server-side only; don't leak internals to the caller.
         console.error('💎 [RevenueCat Webhook] Processing error:', error);
-        return new Response(JSON.stringify({ error: (error as Error).message }), {
-            status: 500,
-            headers: jsonHeaders,
-        });
+        return new Response('Internal error', { status: 500, headers: jsonHeaders });
     }
 });
