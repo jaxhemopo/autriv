@@ -45,7 +45,7 @@ If a fitness app feels laggy, it’s useless.
 | Layer | Technology |
 | :--- | :--- |
 | **Mobile** | React Native / Expo (SDK 54) |
-| **Language** | TypeScript |
+| **Language** | JavaScript (TypeScript tooling configured) |
 | **Database** | PostgreSQL (Supabase) |
 | **Logic** | Supabase Edge Functions (Deno) |
 | **AI** | OpenAI GPT-4o Vision & Chat |
