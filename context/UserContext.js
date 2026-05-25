@@ -181,7 +181,7 @@ export const UserProvider = ({ children, session }) => {
 
         const { data: meals } = await supabase
             .from('meal_history')
-            .select('total_calories, total_protein, total_carbs, total_fat')
+            .select('total_calories, total_protein, total_carbs, total_fat, created_at')
             .eq('user_id', userId)
             .gte('created_at', lastWeek.toISOString());
 
@@ -194,11 +194,20 @@ export const UserProvider = ({ children, session }) => {
                 fat: acc.fat + (Number(m.total_fat) || 0)
             }), { calories: 0, protein: 0, carbs: 0, fat: 0 });
 
+            // Average over the days that actually had a log, not a flat 7. Dividing by 7
+            // showed a user a few days in only a fraction of their real daily intake.
+            const loggedDays = new Set(
+                meals
+                    .map(m => (m.created_at ? new Date(m.created_at).toISOString().split('T')[0] : null))
+                    .filter(Boolean)
+            ).size;
+            const divisor = Math.max(1, Math.min(7, loggedDays));
+
             avgStats = {
-                calories: Math.round(totals.calories / 7),
-                protein: Math.round(totals.protein / 7),
-                carbs: Math.round(totals.carbs / 7),
-                fat: Math.round(totals.fat / 7),
+                calories: Math.round(totals.calories / divisor),
+                protein: Math.round(totals.protein / divisor),
+                carbs: Math.round(totals.carbs / divisor),
+                fat: Math.round(totals.fat / divisor),
             };
         }
 
@@ -208,10 +217,19 @@ export const UserProvider = ({ children, session }) => {
             .select('*', { count: 'exact', head: true })
             .eq('user_id', userId);
 
+        // Bounded to the last year. This previously pulled every created_at a user had
+        // ever logged on every hydrate (1,000+ rows for long-term users). The metrics
+        // below only look back 30 days; the 1-year cap also keeps "days active"
+        // meaningful without an all-time scan. A denormalized counter is the proper fix
+        // for a true lifetime number (see CODE_REVIEW.md #8).
+        const oneYearAgo = new Date();
+        oneYearAgo.setDate(oneYearAgo.getDate() - 365);
+
         const { data: mealDates } = await supabase
             .from('meal_history')
             .select('created_at')
-            .eq('user_id', userId);
+            .eq('user_id', userId)
+            .gte('created_at', oneYearAgo.toISOString());
 
         const uniqueDates = mealDates ? new Set(mealDates.map(m => {
             return m.created_at ? new Date(m.created_at).toISOString().split('T')[0] : null;
@@ -321,11 +339,19 @@ export const UserProvider = ({ children, session }) => {
         // 5. Gym Stats Logic
         // Fetch last 30 days of training sessions for Body Part Split & Rest Day Balance
 
+        // Bounded to the last year. Previously fetched every session ever on each
+        // hydrate. Recent stats use 30 days; PRs use the full set, so PRs are now
+        // "best in the last year". A denormalized user_records table updated on workout
+        // completion is the right home for true all-time PRs (see CODE_REVIEW.md #24).
+        const oneYearAgoSessions = new Date();
+        oneYearAgoSessions.setDate(oneYearAgoSessions.getDate() - 365);
+
         const { data: allSessions } = await supabase
             .from('training_sessions')
             .select('session_date, duration_minutes, intensity, created_at, exercises, volume')
             .eq('user_id', userId)
-            .order('session_date', { ascending: true }); // Fetch all for PRs
+            .gte('session_date', oneYearAgoSessions.toISOString())
+            .order('session_date', { ascending: true });
 
         const validSessions = allSessions || [];
         const recentSessions = validSessions.filter(s => {
@@ -337,7 +363,6 @@ export const UserProvider = ({ children, session }) => {
         const bodyPartSplit = calculateBodyPartSplit(recentSessions);
         const restDayBalance = calculateRestDayBalance(recentSessions);
         const personalRecords = calculatePersonalRecords(validSessions);
-        const topMeals = getTopMeals(meals || []); // Re-use meals fetched in step 3 if available
 
         return {
             bodyWeights: weights || [],
