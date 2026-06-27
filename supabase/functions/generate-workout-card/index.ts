@@ -13,8 +13,9 @@ const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY");
 
 // Session writing is the reasoning-heavy job — should be the strong tier (spec §7).
-// Reusing the model already wired for ai-agent; swap to a stronger model when routing lands.
-const MODEL = "gemini-2.0-flash-exp";
+// gemini-2.0-flash-exp was retired by Google; gemini-2.5-flash is the current GA flash tier.
+// Swap to a stronger model (e.g. gemini-3.x) when the coaching-quality A/B calls for it.
+const MODEL = "gemini-2.5-flash";
 const MAX_ATTEMPTS = 2;
 
 serve(async (req) => {
@@ -113,8 +114,11 @@ async function callModel(prompt: string): Promise<any | null> {
         contents: [{ role: "user", parts: [{ text: prompt }] }],
         generationConfig: {
           temperature: 0.7,
-          maxOutputTokens: 2048,
+          maxOutputTokens: 8192,
           responseMimeType: "application/json",
+          // gemini-2.5-flash is a thinking model; left on, "thinking" eats the
+          // output budget and truncates the JSON. Disable it for deterministic cards.
+          thinkingConfig: { thinkingBudget: 0 },
         },
       }),
     },

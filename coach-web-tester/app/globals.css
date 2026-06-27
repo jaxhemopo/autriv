@@ -1,0 +1,208 @@
+:root {
+  --bg: #1a1a1a;
+  --card: #2a2a2a;
+  --text: #f5f5f5;
+  --muted: #aaaaaa;
+  --gold: #d4af37;
+  --border: #404040;
+  --danger: #e0533d;
+  --ok: #4caf50;
+  --input: #222222;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  line-height: 1.45;
+}
+
+main { max-width: 760px; margin: 0 auto; padding: 24px 16px 80px; }
+
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 16px; color: var(--gold); margin: 0 0 12px; letter-spacing: 0.02em; }
+h3 { font-size: 15px; margin: 0 0 4px; }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.spread { display: flex; justify-content: space-between; align-items: center; }
+.muted { color: var(--muted); font-size: 13px; }
+
+label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+
+input, textarea, select {
+  width: 100%;
+  background: var(--input);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  font-size: 14px;
+  font-family: inherit;
+}
+textarea { min-height: 60px; resize: vertical; }
+
+button {
+  background: var(--gold);
+  color: #1a1a1a;
+  border: none;
+  border-radius: 8px;
+  padding: 10px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+button.secondary { background: transparent; color: var(--gold); border: 1px solid var(--gold); }
+button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+button:disabled { opacity: 0.5; cursor: default; }
+
+.tabs { display: flex; gap: 8px; margin-bottom: 20px; flex-wrap: wrap; }
+.tab { padding: 8px 14px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer; font-weight: 500; }
+.tab.active { background: var(--gold); color: #1a1a1a; border-color: var(--gold); }
+
+.pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+.pill.severe { background: var(--danger); color: #fff; }
+.pill.active { background: #3a3a2a; color: var(--gold); }
+.pill.note { background: #333; color: var(--muted); }
+
+.banner { padding: 12px; border-radius: 8px; margin-bottom: 12px; font-size: 14px; }
+.banner.err { background: #3a1f1a; border: 1px solid var(--danger); color: #ffb4a6; }
+.banner.warn { background: #3a331a; border: 1px solid var(--gold); color: #f0d98a; }
+.banner.ok { background: #1f3a22; border: 1px solid var(--ok); color: #a6f0b0; }
+
+.scale { display: flex; gap: 6px; }
+.scale button { flex: 1; background: var(--input); color: var(--text); border: 1px solid var(--border); }
+.scale button.sel { background: var(--gold); color: #1a1a1a; border-color: var(--gold); }
+
+.ex { border-top: 1px solid var(--border); padding: 10px 0; }
+.ex:first-of-type { border-top: none; }
+
+pre { background: #111; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow: auto; font-size: 12px; color: var(--muted); }
+
+/* ---- Conversational coach ---- */
+.coach { display: flex; flex-direction: column; }
+
+/* Card dock — sticky, and slides away to a side tab so it never blocks chat */
+.cardDock {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  transition: transform 0.28s ease, opacity 0.24s ease, max-height 0.28s ease, margin 0.28s ease;
+  max-height: 56vh;
+  margin-bottom: 4px;
+}
+.cardDock.collapsed {
+  transform: translateX(115%);
+  opacity: 0;
+  max-height: 0;
+  margin-bottom: 0;
+  pointer-events: none;
+}
+.card.pinned {
+  margin-bottom: 0;
+  max-height: 56vh;
+  overflow-y: auto;
+  border-color: var(--gold);
+  box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+}
+.hideBtn {
+  flex-shrink: 0;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  margin-left: 10px;
+}
+
+/* Side tabs on the LEFT edge — never collide with the card's top-right Hide button.
+   Stackable for meal/mobility/etc. */
+.dockTabs {
+  position: fixed;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cardTab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 46px;
+  background: rgba(36, 36, 36, 0.92);
+  color: var(--gold);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--gold);
+  border-radius: 0 14px 14px 0;
+  padding: 9px 6px;
+  box-shadow: 2px 3px 14px rgba(0, 0, 0, 0.45);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  cursor: pointer;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.cardTab:hover { transform: translateX(2px); background: rgba(48, 48, 48, 0.95); }
+.cardTab .tabIcon { font-size: 17px; line-height: 1; }
+.cardTab .tabLabel { font-size: 9px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+
+/* Rich, multi-line prescription text (Setup / Volume / Execution / Rest) */
+.presc { white-space: pre-wrap; margin-top: 4px; line-height: 1.5; }
+
+/* Per-exercise weight x reps logging */
+.logrow { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.logIn { width: 78px; padding: 7px 8px; font-size: 13px; }
+.logx { color: var(--muted); font-size: 13px; }
+.logSave { padding: 7px 12px; font-size: 13px; }
+
+/* Dev token-usage meter */
+.tokens { font-size: 11px; color: var(--muted); text-align: right; padding: 2px 2px 6px; letter-spacing: 0.02em; }
+.tokCost { color: var(--gold); }
+.exlist { margin: 10px 0 0; padding-left: 20px; }
+.exlist li { padding: 6px 0; border-top: 1px solid var(--border); list-style: decimal; }
+.exlist li:first-child { border-top: none; }
+
+.feed {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 0 12px;
+  min-height: 30vh;
+}
+.bubble {
+  max-width: 85%;
+  padding: 10px 13px;
+  border-radius: 14px;
+  font-size: 14px;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+.bubble.assistant { align-self: flex-start; background: var(--card); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+.bubble.user { align-self: flex-end; background: var(--gold); color: #1a1a1a; border-bottom-right-radius: 4px; }
+
+.composer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  gap: 8px;
+  padding: 10px 0;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+.composer input { flex: 1; }
+.composer button { flex-shrink: 0; }

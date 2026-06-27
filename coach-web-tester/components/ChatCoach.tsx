@@ -1,0 +1,364 @@
+"use client";
+
+import { Fragment, useEffect, useRef, useState } from "react";
+import { coachChat, getTodayCards, logExercise, type ChatTurn, type TraceTurn } from "@/lib/coach";
+import type { Exercise, WorkoutCard } from "@/lib/types";
+
+const GREETING =
+  "I'm your coach. Ask me to build today's session, add a mobility block, swap a movement " +
+  "(\"no seated calf machine\"), or tell me how you're feeling and I'll adapt the card.";
+
+// Approx gemini-2.5-flash rates (USD per 1M tokens) — adjust if pricing changes.
+const RATE_IN = 0.3;
+const RATE_OUT = 2.5;
+
+const ICONS: Record<string, string> = {
+  strength: "💪",
+  mobility: "🧘",
+  "rehab-prehab": "🩹",
+  conditioning: "🏃",
+};
+const iconFor = (t?: string | null) => ICONS[t ?? ""] ?? "📋";
+const labelFor = (t?: string | null) => (t ? t[0].toUpperCase() + t.slice(1, 8) : "Session");
+
+// Dev/eval helper: serialise the whole session to a markdown artifact you can paste
+// to a second/third model (Claude, Gemini) for review. Includes the conversation AND
+// the current card state (which a screenshot can't carry) + token usage.
+const toolBtn: React.CSSProperties = {
+  fontSize: 12,
+  padding: "4px 10px",
+  borderRadius: 8,
+  border: "1px solid rgba(255,255,255,0.18)",
+  background: "transparent",
+  color: "inherit",
+  cursor: "pointer",
+  opacity: 0.85,
+};
+
+// Prescription lines: labelled (Setup/Volume/Execution/Rest). Volume is the number the
+// athlete acts on, so it gets a gold chip to pop out of the block.
+const prescLine: React.CSSProperties = { fontSize: 13, lineHeight: 1.45, opacity: 0.85, marginTop: 2 };
+const prescLabel: React.CSSProperties = { fontWeight: 600, opacity: 0.95 };
+const volumeLine: React.CSSProperties = {
+  display: "inline-block",
+  margin: "5px 0 3px",
+  padding: "2px 9px",
+  fontSize: 14,
+  fontWeight: 700,
+  color: "#E7B53C",
+  background: "rgba(231,181,60,0.12)",
+  border: "1px solid rgba(231,181,60,0.38)",
+  borderRadius: 6,
+};
+const volumeLabel: React.CSSProperties = { fontWeight: 800, letterSpacing: 0.2 };
+
+const traceBox: React.CSSProperties = {
+  alignSelf: "flex-start",
+  maxWidth: "90%",
+  margin: "-4px 0 2px",
+  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+  fontSize: 11,
+  lineHeight: 1.5,
+  opacity: 0.6,
+  whiteSpace: "pre-wrap",
+};
+
+// Render a decision trace as one line per step: "adapt_card(mode=adjust) → ok".
+function fmtTraceArgs(args: Record<string, unknown>): string {
+  return Object.entries(args)
+    .map(([k, v]) => `${k}=${Array.isArray(v) ? `[${(v as unknown[]).join(", ")}]` : String(v)}`)
+    .join(", ");
+}
+function traceLines(trace?: TraceTurn[]): string[] {
+  if (!trace || !trace.length) return [];
+  const out: string[] = [];
+  for (const t of trace) {
+    if (!t.steps.length) { out.push("reply only — no actions"); continue; }
+    for (const s of t.steps) {
+      const a = fmtTraceArgs(s.args);
+      const tag = t.pass > 0 ? ` [re-plan #${t.pass}]` : "";
+      out.push(`${s.action}${a ? `(${a})` : ""} → ${s.status}${tag}`);
+    }
+  }
+  return out;
+}
+
+type UsageState = { prompt: number; output: number; total: number; last: number };
+function buildTranscript(messages: ChatTurn[], cards: WorkoutCard[], usage: UsageState): string {
+  const L: string[] = [];
+  L.push(`# Autriv Coach — session transcript`);
+  L.push(`_exported ${new Date().toISOString()}_`);
+  L.push("");
+  L.push(`## Conversation`);
+  for (const m of messages) {
+    if (m.content === GREETING) continue; // static UI greeting, not part of the convo
+    L.push(`**${m.role === "user" ? "Athlete" : "Coach"}:** ${m.content}`);
+    if (m.role === "assistant") for (const l of traceLines(m.trace)) L.push(`    🔧 ${l}`);
+    L.push("");
+  }
+  L.push(`## Today's cards (current state)`);
+  if (!cards.length) L.push("_(none)_");
+  for (const c of cards) {
+    L.push("");
+    L.push(`### ${iconFor(c.workout_type)} ${c.title ?? "Session"} — ${c.workout_type ?? "?"} · ${c.status ?? "?"}`);
+    if (c.coach_note) L.push(`> ${c.coach_note}`);
+    (c.exercises ?? []).forEach((ex, i) => {
+      L.push(`${i + 1}. **${ex.name}**`);
+      if (ex.prescription) for (const pl of String(ex.prescription).split("\n")) L.push(`   ${pl}`);
+      const lg = (ex.logged ?? {}) as { weight?: string; reps?: string };
+      if (lg.weight || lg.reps) L.push(`   _logged: ${lg.weight ?? "?"} × ${lg.reps ?? "?"}_`);
+    });
+  }
+  if (usage.total > 0) {
+    L.push("");
+    L.push(`## Tokens`);
+    L.push(`- last turn: ${usage.last.toLocaleString()}`);
+    L.push(`- session total: ${usage.total.toLocaleString()} (prompt ${usage.prompt.toLocaleString()}, output ${usage.output.toLocaleString()})`);
+  }
+  return L.join("\n");
+}
+
+export default function ChatCoach() {
+  const [cards, setCards] = useState<WorkoutCard[]>([]);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatTurn[]>([{ role: "assistant", content: GREETING }]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [usage, setUsage] = useState({ prompt: 0, output: 0, total: 0, last: 0 });
+  const [copied, setCopied] = useState(false);
+  const feedRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    getTodayCards().then((c) => setCards(c)).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: "smooth" });
+  }, [messages, busy]);
+
+  async function send(e: React.FormEvent) {
+    e.preventDefault();
+    const text = input.trim();
+    if (!text || busy) return;
+    setErr(null);
+    setInput("");
+    const next: ChatTurn[] = [...messages, { role: "user", content: text }];
+    setMessages(next);
+    setBusy(true);
+    try {
+      const res = await coachChat(next.filter((m) => m.content !== GREETING));
+      setMessages([...next, { role: "assistant", content: res.reply, trace: res.trace }]);
+      const fresh = res.cards?.length ? res.cards : await getTodayCards();
+      setCards(fresh);
+      // Pop open the newest card so the change is visible.
+      if (fresh.length) setOpenId(fresh[fresh.length - 1].id ?? null);
+      setUsage((u) => ({
+        prompt: u.prompt + res.usage.prompt,
+        output: u.output + res.usage.output,
+        total: u.total + res.usage.total,
+        last: res.usage.total,
+      }));
+    } catch (e) {
+      setErr((e as Error).message || "Something went wrong.");
+      setMessages([...next, { role: "assistant", content: "Sorry — I couldn't process that. Try again?" }]);
+    }
+    setBusy(false);
+  }
+
+  function onLogged(cardId: string, exercises: Exercise[]) {
+    setCards((cs) => cs.map((c) => (c.id === cardId ? { ...c, exercises } : c)));
+  }
+
+  function downloadChat() {
+    const md = buildTranscript(messages, cards, usage);
+    const url = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `autriv-chat-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function copyChat() {
+    const md = buildTranscript(messages, cards, usage);
+    try {
+      await navigator.clipboard.writeText(md);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      downloadChat(); // clipboard blocked (e.g. non-secure context) — fall back to a file
+    }
+  }
+
+  const openCard = cards.find((c) => c.id === openId) ?? null;
+  const tabCards = cards.filter((c) => c.id !== openId);
+
+  return (
+    <div className="coach">
+      {/* Open card sits in the dock; the rest live as side tabs */}
+      <div className={`cardDock ${openCard ? "" : "collapsed"}`}>
+        {openCard && (
+          <CardView
+            card={openCard}
+            onHide={() => setOpenId(null)}
+            onLogged={onLogged}
+          />
+        )}
+      </div>
+
+      <div className="dockTabs">
+        {tabCards.map((c) => (
+          <button key={c.id} className="cardTab" onClick={() => setOpenId(c.id ?? null)} title={c.title ?? "Session"}>
+            <span className="tabIcon">{iconFor(c.workout_type)}</span>
+            <span className="tabLabel">{labelFor(c.workout_type)}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="feed" ref={feedRef}>
+        {messages.map((m, i) => (
+          <Fragment key={i}>
+            <div className={`bubble ${m.role}`}>{m.content}</div>
+            {m.role === "assistant" && traceLines(m.trace).length > 0 && (
+              <div style={traceBox}>
+                {traceLines(m.trace).map((l, j) => (
+                  <div key={j}>🔧 {l}</div>
+                ))}
+              </div>
+            )}
+          </Fragment>
+        ))}
+        {busy && <div className="bubble assistant muted">coach is thinking…</div>}
+      </div>
+
+      {err && <div className="banner err">{err}</div>}
+
+      {usage.total > 0 && (
+        <div className="tokens">
+          🔢 {usage.last.toLocaleString()} last · {usage.total.toLocaleString()} session
+          <span className="tokCost"> · ~${(usage.prompt / 1e6 * RATE_IN + usage.output / 1e6 * RATE_OUT).toFixed(4)} est</span>
+        </div>
+      )}
+
+      <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", padding: "4px 2px" }}>
+        <button
+          type="button"
+          onClick={copyChat}
+          disabled={messages.length <= 1}
+          title="Copy the conversation + current card state as markdown (paste to Claude / Gemini)"
+          style={toolBtn}
+        >
+          {copied ? "✓ Copied" : "⧉ Copy chat"}
+        </button>
+        <button
+          type="button"
+          onClick={downloadChat}
+          disabled={messages.length <= 1}
+          title="Download the transcript as a .md file"
+          style={toolBtn}
+        >
+          ⤓ .md
+        </button>
+      </div>
+
+      <form className="composer" onSubmit={send}>
+        <input
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder="Talk to your coach…"
+          disabled={busy}
+          autoFocus
+        />
+        <button type="submit" disabled={busy || !input.trim()}>{busy ? "…" : "Send"}</button>
+      </form>
+    </div>
+  );
+}
+
+function CardView({
+  card,
+  onHide,
+  onLogged,
+}: {
+  card: WorkoutCard;
+  onHide: () => void;
+  onLogged: (cardId: string, exercises: Exercise[]) => void;
+}) {
+  // Only load-based sessions get weight x reps logging (mobility/rehab don't).
+  const loggable = ["strength", "conditioning"].includes((card.workout_type ?? "").toLowerCase());
+  return (
+    <div className="card pinned">
+      <div className="spread" style={{ alignItems: "flex-start" }}>
+        <h3 style={{ margin: 0 }}>
+          {iconFor(card.workout_type)} {card.title ?? "Session"}
+        </h3>
+        <button className="hideBtn" onClick={onHide} aria-label="Hide card">Hide ›</button>
+      </div>
+      {(card.workout_type || card.status) && (
+        <div className="muted" style={{ marginTop: 4 }}>
+          {card.workout_type}{card.workout_type && card.status ? " · " : ""}{card.status}
+        </div>
+      )}
+      {card.coach_note && <p style={{ margin: "8px 0 0", fontStyle: "italic" }}>“{card.coach_note}”</p>}
+      <ol className="exlist">
+        {(card.exercises ?? []).map((ex: Exercise, i: number) => (
+          <ExerciseRow key={i} ex={ex} showLog={loggable} onLog={async (logged) => {
+            const next = await logExercise(card, i, logged);
+            onLogged(card.id!, next as Exercise[]);
+          }} />
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+function ExerciseRow({ ex, showLog, onLog }: { ex: Exercise; showLog: boolean; onLog: (logged: { weight?: string; reps?: string }) => Promise<void> }) {
+  const prev = (ex.logged ?? {}) as { weight?: string; reps?: string };
+  const [weight, setWeight] = useState(prev.weight ?? "");
+  const [reps, setReps] = useState(prev.reps ?? "");
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  async function save() {
+    setSaving(true);
+    try {
+      await onLog({ weight, reps });
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1500);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <li>
+      <strong>{ex.name}</strong>
+      {ex.prescription && (
+        <div className="presc" style={{ marginTop: 4 }}>
+          {String(ex.prescription).split("\n").map((line, i) => {
+            const m = line.match(/^\s*([A-Za-z][A-Za-z /-]*?):\s*(.*)$/);
+            if (!m) return line.trim() ? <div key={i} className="muted" style={prescLine}>{line}</div> : null;
+            const label = m[1].trim();
+            const isVolume = /^volume$/i.test(label);
+            return (
+              <div key={i} style={isVolume ? volumeLine : prescLine}>
+                <span style={isVolume ? volumeLabel : prescLabel}>{label}:</span> {m[2]}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {showLog && (
+        <div className="logrow">
+          <input className="logIn" inputMode="decimal" value={weight} onChange={(e) => setWeight(e.target.value)} placeholder="weight" />
+          <span className="logx">×</span>
+          <input className="logIn" inputMode="numeric" value={reps} onChange={(e) => setReps(e.target.value)} placeholder="reps" />
+          <button type="button" className="logSave" onClick={save} disabled={saving}>
+            {saving ? "…" : saved ? "✓" : "Log"}
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}

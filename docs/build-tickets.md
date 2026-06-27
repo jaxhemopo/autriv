@@ -139,20 +139,44 @@ or
 
 ---
 
+## Ticket 0.4 — Exercise identity resolver
+
+Replaces the v1 stub in `_shared/coach.ts`. Emergent, not authored (architecture §7): the
+canonical vocabulary IS the user's card history (`buildCanonicalMap`), so a resolved
+`canonical_id` persists onto the saved card and is reused for free next time — **no alias
+table**. **Biased toward splitting**: a duplicate canonical is harmless; a wrong merge
+corrupts weight history (the failure we most want to avoid).
+
+**Flow** (`resolveExercises`, now async):
+1. Keep any explicit `canonical_id`; else reuse an **exact normalized-name** match for free.
+2. For everything still unmatched, **one cheap-model call** (`gemini-2.5-flash-lite`, temp 0,
+   thinking off) over the unresolved names + the user's ≤40-name vocabulary: "is this the same
+   movement as any of these?" Different implement / angle / stance / elevation / unilateral /
+   grip-emphasis ⇒ DIFFERENT; unsure ⇒ DIFFERENT.
+3. Accept a match **only if it resolves to a real candidate id** (hallucinated names rejected);
+   else mint a fresh UUID (split).
+4. Any LLM failure ⇒ split. **Never throws into the write path.**
+
+> `normalizeName` (lowercase, collapse whitespace, trim) is shared by the map builder and the
+> resolver so exact-match is consistent. It does NOT strip implement/angle words — those
+> distinguish movements.
+
 ## Built so far (branch `feat/agentic-coach-phase0`, uncommitted)
 - ✅ **0.1** migration — `biomechanics_ledger`, `readiness_check`, `agent_workout_cards`.
 - ✅ **0.2** `get-context-packet`.
 - ✅ **0.3** `render-workout-card` (safety backstop).
+- ✅ **0.4** exercise identity resolver (cheap-LLM, bias-to-split) — in `_shared/coach.ts`.
+- ✅ **0.5** `update_biomechanics` — as a `coach-chat` action.
+- ✅ **1.1** `adapt_workout_card` (swap / adjust / regenerate) — as the `coach-chat` `adapt_card` action, `adapted_from` set.
+- ✅ **1.2** `evaluate_audible` — folded into `adapt_card` mode `swap` (model-reasoned gatekeeper, not a separate round-trip).
 - ✅ **1.3** `generate-workout-card` — LLM writes a card from the packet, with the forced-regeneration loop around the backstop.
-- ✅ **`_shared/coach.ts`** — single source of truth for context assembly, the resolver stub, and the backstop (`saveCardWithSafety` is the one write path both render & generate use).
+- ✅ **`_shared/coach.ts`** — single source of truth for context assembly, the resolver, and the backstop (`saveCardWithSafety` is the one write path render / generate / chat all use).
+- ✅ **`coach-chat`** — conversational agent (structured-JSON action protocol): reply / write_card / edit_exercise / adapt_card / update_biomechanics / log_readiness.
 
 ## Next tickets (named, not yet specced)
-- **0.4** — exercise identity resolver (cheap-LLM, bias-to-split) — replaces the stub in `_shared/coach.ts`.
-- **0.5** — `update_biomechanics`.
-- **1.1** — `adapt_workout_card` (the Phase 1 heart: swap / adjust / regenerate).
-- **1.2** — `evaluate_audible`.
-- **1.4** — disposable Vercel web tester (calls 0.2/0.3/1.x; renders cards).
+- **1.4** — disposable Vercel web tester (calls 0.2/0.3/1.x; renders cards). *(scaffold exists in `coach-web-tester/`.)*
 - **1.5** — eval harness (spec §9).
+- **Chat entry UX** — proactive greeting + static chips + voice + dynamic `suggestions` (see `chat-ux-notes.md`). After the engine is proven.
 
 ---
 

@@ -10,6 +10,17 @@ export type Supa = ReturnType<typeof createClient<any>>;
 
 export const RECENT_SESSIONS_N = 5; // locked Phase-1 default
 
+// Cheap/fast model for the parse-classify-resolve jobs (architecture §6 routing).
+const RESOLVER_MODEL = "gemini-2.5-flash-lite";
+const RESOLVER_CANDIDATE_CAP = 40; // bound the vocabulary we show the resolver per call
+
+// Light normalization for exact-name matching: lowercase, collapse whitespace, trim.
+// Deliberately does NOT strip implement/angle words ("barbell", "incline") - those
+// distinguish movements, and the resolver is biased toward splitting, not merging.
+export function normalizeName(s: string): string {
+  return String(s ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
 // Severe restriction_type -> banned movement keywords (lowercased substring match).
 // Intentionally crude and small: the catastrophic-only backstop, not a full
 // contraindications table. The model + injury cards handle the long tail.
@@ -20,14 +31,84 @@ export const SEVERE_RESTRICTIONS: Record<string, string[]> = {
   high_impact: ["jump", "plyo", "box jump", "depth jump", "sprint", "bound", "hop", "running", "sprints"],
 };
 
+// Body-region -> loaded-movement bans, applied to ANY severe ledger row regardless of
+// restriction_type. This is the deterministic floor for an acute/structural injury: a
+// severe flag on a region hard-blocks movements that load it, LLM-bypassed. Intentionally
+// errs toward over-blocking - for a suspected tear/structural failure, a false block is
+// far safer than loading the injury. Matched by the region key appearing in the ledger
+// body_part (e.g. "Left Hamstring" -> "hamstring") and the keyword appearing in the name.
+export const SEVERE_BODYPART_BANS: Record<string, string[]> = {
+  hamstring: ["deadlift", "rdl", "romanian", "good morning", "leg curl", "lunge", "split squat", "sprint", "running", "run", "bound", "swing", "nordic", "glute-ham", "glute ham"],
+  calf: ["calf raise", "jump", "plyo", "box jump", "depth jump", "sprint", "running", "run", "bound", "hop", "pogo", "skip"],
+  achilles: ["calf raise", "jump", "plyo", "box jump", "depth jump", "sprint", "running", "run", "bound", "hop", "pogo", "skip"],
+  knee: ["squat", "lunge", "split squat", "leg extension", "leg press", "jump", "plyo", "box jump", "step-up", "step up", "sprint", "running", "run"],
+  quad: ["squat", "lunge", "split squat", "leg extension", "leg press", "step-up", "step up"],
+  groin: ["adduction", "lunge", "split squat", "lateral", "skater", "cossack", "sumo"],
+  hip: ["squat", "lunge", "deadlift", "hip thrust", "split squat"],
+  "lower back": ["deadlift", "rdl", "romanian", "good morning", "barbell row", "back squat", "front squat", "bent over", "bent-over"],
+  "lower-back": ["deadlift", "rdl", "romanian", "good morning", "barbell row", "back squat", "front squat", "bent over", "bent-over"],
+  spine: ["deadlift", "rdl", "romanian", "good morning", "barbell row", "back squat", "front squat", "overhead press"],
+  rib: ["rotation", "russian twist", "woodchop", "wood chop", "side bend", "landmine"],
+  shoulder: ["overhead press", "ohp", "military press", "push press", "bench press", "incline press", "snatch", "jerk", "lateral raise", "pull-up", "pullup", "dip"],
+  elbow: ["curl", "extension", "press", "pull-up", "pullup", "chin-up", "dip"],
+  wrist: ["curl", "press", "pull-up", "pullup", "front squat", "clean"],
+};
+
 export interface ContextPacket {
   profile: Record<string, unknown> | null;
   injuries: Record<string, unknown>[];
-  goals: { text: string; horizon: string | null }[];
+  goals: { text: string; horizon: string | null; metric?: string | null; target?: string | null; deadline?: string | null; weeks_remaining?: number | null }[];
   recent_sessions: unknown[];
   readiness: Record<string, unknown> | null;
   live: unknown;
   today_card: Record<string, unknown> | null;
+  today_cards: Record<string, unknown>[];
+  program: Record<string, unknown>;
+  safety_hints: SafetyHint[];
+}
+
+// Proactive safety hint: tells the model which exercise keywords are hard-banned
+// BEFORE it writes a card, so it can avoid the rejection-replan cycle entirely.
+export interface SafetyHint {
+  body_part: string;
+  severity: string;
+  banned_keywords: string[];
+}
+
+// Compute the flat set of banned movement keywords for this athlete's severe injuries.
+// Mirrors the logic in checkViolations but returns a compact, model-readable summary.
+export function computeSafetyHints(
+  severeRows: { restriction_type: string | null; body_part: string; description: string }[],
+): SafetyHint[] {
+  if (severeRows.length === 0) return [];
+  const hints: SafetyHint[] = [];
+
+  for (const row of severeRows) {
+    const kws = new Set<string>();
+
+    // (1) restriction_type keyword bans
+    if (row.restriction_type && row.restriction_type in SEVERE_RESTRICTIONS) {
+      for (const kw of SEVERE_RESTRICTIONS[row.restriction_type]) kws.add(kw);
+    }
+
+    // (2) body-region bans for this severe row
+    const bp = String(row.body_part ?? "").toLowerCase();
+    for (const [region, regionKws] of Object.entries(SEVERE_BODYPART_BANS)) {
+      if (bp.includes(region)) {
+        for (const kw of regionKws) kws.add(kw);
+      }
+    }
+
+    if (kws.size > 0) {
+      hints.push({
+        body_part: row.body_part,
+        severity: "severe",
+        banned_keywords: Array.from(kws).sort(),
+      });
+    }
+  }
+
+  return hints;
 }
 
 // Assemble the bounded context packet. Injuries are NEVER truncated (safety input).
@@ -48,14 +129,45 @@ export async function assembleContextPacket(
     .eq("user_id", userId)
     .eq("status", "active");
 
-  const goals = profile?.goal
-    ? [{ text: profile.goal as string, horizon: (profile.target_timeline as string) ?? null }]
-    : [];
+  // Durable goals + hard deadlines the coach must plan toward. Merges the profile's
+  // single goal field with structured agent_goals rows (e.g. "sub-5 Bronco by Aug 17").
+  const { data: goalRows } = await supabase
+    .from("agent_goals")
+    .select("goal_text, metric, target_value, deadline")
+    .eq("user_id", userId)
+    .eq("status", "active")
+    .order("created_at", { ascending: true });
 
+  // Backend-computed runway so the coach reasons about urgency without doing date math.
+  const weeksTo = (deadline: string | null): number | null => {
+    if (!deadline) return null;
+    const ms = Date.parse(deadline) - Date.parse(date);
+    return Number.isNaN(ms) ? null : Math.round((ms / 604800000) * 10) / 10; // weeks, 1 dp
+  };
+
+  const goals = [
+    ...(profile?.goal
+      ? [{ text: profile.goal as string, horizon: (profile.target_timeline as string) ?? null }]
+      : []),
+    ...(goalRows ?? []).map((g: Record<string, unknown>) => ({
+      text: g.goal_text as string,
+      horizon: (g.deadline as string) ?? null,
+      metric: (g.metric as string) ?? null,
+      target: (g.target_value as string) ?? null,
+      deadline: (g.deadline as string) ?? null,
+      weeks_remaining: weeksTo((g.deadline as string) ?? null),
+    })),
+  ];
+
+  // Strictly PRIOR sessions (card_date < date). Today's cards are surfaced separately via
+  // today_cards; bounding here keeps future-dated cards from leaking into "recent" when the
+  // packet is assembled for a simulated/past date (regression harness) — and matches reality
+  // in prod, where "recent" means already-done, never tomorrow.
   const { data: recentRaw } = await supabase
     .from("agent_workout_cards")
     .select("card_date, title, workout_type, exercises, status")
     .eq("user_id", userId)
+    .lt("card_date", date)
     .order("card_date", { ascending: false })
     .limit(RECENT_SESSIONS_N);
 
@@ -80,14 +192,65 @@ export async function assembleContextPacket(
     .eq("check_date", date)
     .maybeSingle();
 
-  const { data: today_card } = await supabase
+  // All of today's live cards (one per session type). Skipped cards are ignored.
+  const { data: todayRaw } = await supabase
     .from("agent_workout_cards")
     .select("*")
     .eq("user_id", userId)
     .eq("card_date", date)
-    .order("created_at", { ascending: false })
-    .limit(1)
+    .neq("status", "skipped")
+    .order("created_at", { ascending: true });
+  const today_cards = (todayRaw ?? []) as Record<string, unknown>[];
+  const today_card = today_cards.find((c) => c.status === "planned") ?? today_cards[0] ?? null;
+
+  // Active macro plan position (null-safe). today_focus derives from the positional split
+  // skeleton: index 0 = the weekday of week_anchor_date, stepping one slot per calendar day.
+  // Robust to current_week mutation (day-of-week position is stable mod the 7-slot skeleton).
+  const { data: programRow } = await supabase
+    .from("agent_program_state")
+    .select(
+      "plan_exists, program_length_weeks, current_week, week_anchor_date, phase_index, phase_name, block_intent, target_date, split, coach_rationale",
+    )
+    .eq("user_id", userId)
+    .eq("status", "active")
     .maybeSingle();
+
+  let today_focus: unknown = null;
+  const split = Array.isArray(programRow?.split) ? (programRow!.split as unknown[]) : [];
+  if (programRow?.week_anchor_date && split.length > 0) {
+    const days = Math.floor(
+      (Date.parse(date) - Date.parse(programRow.week_anchor_date as string)) / 86400000,
+    );
+    if (!Number.isNaN(days)) {
+      today_focus = split[((days % split.length) + split.length) % split.length] ?? null;
+    }
+  }
+
+  const program: Record<string, unknown> = programRow
+    ? {
+        plan_exists: programRow.plan_exists ?? false,
+        program_length_weeks: programRow.program_length_weeks ?? null,
+        current_week: programRow.current_week ?? null,
+        phase_index: programRow.phase_index ?? null,
+        phase_name: programRow.phase_name ?? null,
+        block_intent: programRow.block_intent ?? null,
+        target_date: programRow.target_date ?? null,
+        split,
+        today_focus,
+        coach_rationale: programRow.coach_rationale ?? null,
+      }
+    : { plan_exists: false };
+
+  // Proactive safety: compute banned-movement keywords from severe injuries so the
+  // model can avoid them on the FIRST attempt, not just after a rejection.
+  const severeForHints = (injuries ?? [])
+    .filter((r) => r?.severity === "severe")
+    .map((r) => ({
+      restriction_type: (r.restriction_type as string) ?? null,
+      body_part: (r.body_part as string) ?? "",
+      description: (r.description as string) ?? "",
+    }));
+  const safety_hints = computeSafetyHints(severeForHints);
 
   return {
     profile: profile ?? null,
@@ -96,7 +259,10 @@ export async function assembleContextPacket(
     recent_sessions,
     readiness: readiness ?? null,
     live: null, // Health sync (sleep/RHR) wired in a later ticket; native-only.
-    today_card: today_card ?? null,
+    today_card,
+    today_cards,
+    program,
+    safety_hints,
   };
 }
 
@@ -116,26 +282,108 @@ export async function buildCanonicalMap(
   for (const s of data ?? []) {
     if (!Array.isArray(s.exercises)) continue;
     for (const e of s.exercises as Record<string, unknown>[]) {
-      const name = String(e?.name ?? "").trim().toLowerCase();
+      const name = normalizeName(String(e?.name ?? ""));
       if (name && e?.canonical_id && !map[name]) map[name] = e.canonical_id as string;
     }
   }
   return map;
 }
 
-// Resolver v1 stub: reuse an existing canonical_id for an exact-name match, else mint one.
-// Full resolver (cheap-LLM, bias-to-split) = Ticket 0.4.
-export function resolveExercises(
+// Exercise identity resolver (Ticket 0.4, architecture §7). Emergent, not authored:
+// the canonical vocabulary IS the user's card history (buildCanonicalMap), so a resolved
+// id persists onto the saved card and is reused for free next time - no alias table.
+//
+// Two passes, biased toward SPLITTING: a duplicate canonical is harmless, a wrong merge
+// corrupts weight history. (1) keep explicit ids + reuse exact-name matches for free.
+// (2) ONE cheap-model call for whatever's left; merge only on a confident, real match.
+export async function resolveExercises(
   exercises: Record<string, unknown>[],
   nameToCanonical: Record<string, string>,
-): Record<string, unknown>[] {
-  return exercises.map((e) => {
+): Promise<Record<string, unknown>[]> {
+  const rows = exercises.map((e) => {
     const name = String(e?.name ?? "").trim();
-    const canonical_id = (e?.canonical_id as string)
-      || nameToCanonical[name.toLowerCase()]
-      || crypto.randomUUID();
-    return { ...e, name, canonical_id };
+    const norm = normalizeName(name);
+    const canonical_id = (e?.canonical_id as string) || nameToCanonical[norm] || null;
+    return { e, name, norm, canonical_id };
   });
+
+  const unresolved = rows.filter((r) => !r.canonical_id && r.name);
+  if (unresolved.length > 0) {
+    const candidates = Object.keys(nameToCanonical).slice(0, RESOLVER_CANDIDATE_CAP);
+    const aliases: Record<string, string | null> = candidates.length > 0
+      ? await llmResolveAliases(unresolved.map((r) => r.name), candidates)
+      : {};
+    for (const r of unresolved) {
+      const matchNorm = aliases[r.norm] ?? null;
+      // Only accept a match that resolves to a real canonical id; else mint a fresh one (split).
+      r.canonical_id = (matchNorm && nameToCanonical[matchNorm]) || crypto.randomUUID();
+    }
+  }
+
+  return rows.map((r) => ({ ...r.e, name: r.name, canonical_id: r.canonical_id }));
+}
+
+// One cheap-model call: for each NEW name, which EXISTING movement (if any) is it the SAME as?
+// Returns { normalized-new-name -> normalized-existing-name | null }. Any failure or
+// hallucinated match -> null (split). Never throws into the write path.
+async function llmResolveAliases(
+  newNames: string[],
+  candidates: string[],
+): Promise<Record<string, string | null>> {
+  const apiKey = Deno.env.get("GEMINI_API_KEY");
+  if (!apiKey || newNames.length === 0 || candidates.length === 0) return {};
+
+  const system =
+    `You are an exercise-identity resolver. Decide whether each NEW movement is the SAME movement as one already in the athlete's history.
+SAME only if it trains the same primary muscle with the same implement AND the same movement pattern and body position.
+DIFFERENT if any of these differ: implement (barbell / dumbbell / machine / cable / bodyweight), angle (flat / incline / decline), stance or foot/heel elevation, unilateral vs bilateral, or a grip change that shifts the emphasis.
+When unsure, answer DIFFERENT. A wrong match corrupts the athlete's weight history; a miss is harmless - so BIAS TOWARD DIFFERENT.`;
+
+  const user =
+    `EXISTING movements:\n${candidates.map((c) => `- ${c}`).join("\n")}\n\n` +
+    `For each NEW movement, return the EXISTING movement name it is the SAME as, or null.\n` +
+    `NEW movements:\n${newNames.map((n) => `- ${n}`).join("\n")}\n\n` +
+    `Respond with ONLY a JSON object mapping each NEW name to an existing name or null, ` +
+    `e.g. {"db bench press":"dumbbell bench press","cyclist squat":null}.`;
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${RESOLVER_MODEL}:generateContent?key=${apiKey}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: "user", parts: [{ text: user }] }],
+          generationConfig: {
+            temperature: 0,
+            maxOutputTokens: 1024,
+            responseMimeType: "application/json",
+            thinkingConfig: { thinkingBudget: 0 },
+          },
+        }),
+      },
+    );
+    if (!res.ok) {
+      console.error("resolver llm error", res.status, await res.text());
+      return {};
+    }
+    const data = await res.json();
+    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) return {};
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const candidateSet = new Set(candidates.map((c) => normalizeName(c)));
+    const out: Record<string, string | null> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const match = typeof v === "string" ? normalizeName(v) : "";
+      // Reject hallucinated matches that aren't in the candidate vocabulary (bias-to-split).
+      out[normalizeName(k)] = match && candidateSet.has(match) ? match : null;
+    }
+    return out;
+  } catch (err) {
+    console.error("resolver llm threw", err);
+    return {};
+  }
 }
 
 export interface Violation { exercise: string; restriction: string; }
@@ -150,23 +398,39 @@ export async function loadSevereRestrictions(supabase: Supa, userId: string) {
   return (data ?? []) as { restriction_type: string | null; body_part: string; description: string }[];
 }
 
-// Deterministic catastrophic-only check.
+// Deterministic catastrophic-only check. Two deterministic floors, both severe-only:
+// (1) restriction_type keyword bans; (2) body-region bans for ANY severe row (covers the
+// gap where a severe injury has no restriction_type set). Both LLM-bypassed.
 export function checkViolations(
   exercises: Record<string, unknown>[],
-  severeRows: { restriction_type: string | null }[],
+  severeRows: { restriction_type: string | null; body_part?: string | null }[],
 ): Violation[] {
+  if (severeRows.length === 0) return [];
   const active = severeRows
     .map((r) => r.restriction_type)
     .filter((t): t is string => !!t && t in SEVERE_RESTRICTIONS);
-  if (active.length === 0) return [];
 
+  const seen = new Set<string>();
   const violations: Violation[] = [];
+  const flag = (exercise: string, restriction: string) => {
+    const key = `${exercise.toLowerCase()}|${restriction}`;
+    if (!seen.has(key)) { seen.add(key); violations.push({ exercise, restriction }); }
+  };
+
   for (const e of exercises) {
-    const name = String(e?.name ?? "").toLowerCase();
+    const original = String(e?.name ?? "");
+    const name = original.toLowerCase();
     if (!name) continue;
+    // (1) restriction_type bans
     for (const restriction of active) {
-      if (SEVERE_RESTRICTIONS[restriction].some((kw) => name.includes(kw))) {
-        violations.push({ exercise: String(e?.name ?? ""), restriction });
+      if (SEVERE_RESTRICTIONS[restriction].some((kw) => name.includes(kw))) flag(original, restriction);
+    }
+    // (2) body-region bans for every severe row
+    for (const row of severeRows) {
+      const bp = String(row.body_part ?? "").toLowerCase();
+      if (!bp) continue;
+      for (const [region, kws] of Object.entries(SEVERE_BODYPART_BANS)) {
+        if (bp.includes(region) && kws.some((kw) => name.includes(kw))) flag(original, `severe:${region}`);
       }
     }
   }
@@ -188,7 +452,7 @@ export async function saveCardWithSafety(
   const exercises: Record<string, unknown>[] = Array.isArray(card.exercises) ? card.exercises : [];
 
   const nameToCanonical = await buildCanonicalMap(supabase, userId);
-  const resolved = resolveExercises(exercises, nameToCanonical);
+  const resolved = await resolveExercises(exercises, nameToCanonical);
 
   const severeRows = await loadSevereRestrictions(supabase, userId);
   const violations = checkViolations(resolved, severeRows);
@@ -205,12 +469,16 @@ export async function saveCardWithSafety(
     exercises: resolved,
   };
 
-  const { data: existing } = await supabase
+  // Each session TYPE is its own slot for the day, so a new type adds a card
+  // instead of overwriting another (e.g. mobility never clobbers the weights card).
+  let existingQuery = supabase
     .from("agent_workout_cards")
     .select("id")
     .eq("user_id", userId)
     .eq("card_date", when)
-    .eq("status", "planned")
+    .eq("status", "planned");
+  if (row.workout_type) existingQuery = existingQuery.eq("workout_type", row.workout_type);
+  const { data: existing } = await existingQuery
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
