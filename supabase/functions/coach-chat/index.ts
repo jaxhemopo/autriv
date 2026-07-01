@@ -45,10 +45,18 @@ serve(async (req) => {
 
     let packet = await assembleContextPacket(supabase, user.id, date);
     const usage: Usage = { prompt: 0, output: 0, total: 0 };
+    // B-006: turn-level telemetry for coach_usage_log. All fields are additive;
+    // initialized to safe defaults and updated as decide() returns flow through.
+    const turnStartedAt = Date.now();
+    let turnProvider = (LLM_PROVIDER === "gemini" ? GEMINI_MODEL : DEEPSEEK_MODEL) === DEEPSEEK_MODEL ? "deepseek" : "gemini";
+    let turnCount = 0;
+    let hadReplan = false;
 
     // First model call.
     let r = await decide(buildSystemPrompt(date, packet), messages);
     let decision = r.decision;
+    turnProvider = r.provider;
+    turnCount += 1;
     addUsage(usage, r.usage);
     const trace: TraceTurn[] = [];
     // The model may act with one OR MORE tools in a turn; run them in order.
@@ -74,6 +82,7 @@ serve(async (req) => {
 
       // Feed the rejection back with specific banned keywords so the model
       // knows exactly what to avoid on the re-plan.
+      hadReplan = true;
       const violationList = rejected.violations?.map((v) => `${v.exercise} (matches: ${v.restriction})`).join("; ") ?? "unknown";
       const allBanned = packet?.safety_hints
         ?.flatMap((h: SafetyHint) => h.banned_keywords ?? [])
@@ -84,11 +93,30 @@ serve(async (req) => {
       const toolNote = `Your "${rejected.action}" was BLOCKED by the safety backstop. Rejected exercises: ${violationList}.${bannedStr}\n\nRewrite the card with safe alternatives and explain what you changed.`;
       r = await decide(buildSystemPrompt(date, packet) + "\n\nSYSTEM: " + toolNote, messages);
       decision = r.decision;
+      turnProvider = r.provider;
+      turnCount += 1;
       addUsage(usage, r.usage);
     }
 
     // Always return the freshest cards so the pinned views update.
     packet = await assembleContextPacket(supabase, user.id, date);
+
+    // B-006: persist per-turn usage to coach_usage_log (additive, error-safe).
+    // Logging never breaks the user-facing response; any insert failure is logged
+    // via console.error and swallowed.
+    try {
+      await logCoachUsage(supabase, user.id, {
+        provider: turnProvider,
+        model: turnProvider === "gemini" ? GEMINI_MODEL : DEEPSEEK_MODEL,
+        usage,
+        turn_count: turnCount,
+        had_replan: hadReplan,
+        latency_ms: Date.now() - turnStartedAt,
+      });
+    } catch (e) {
+      console.error("[coach-chat] logCoachUsage failed (turn still served):", (e as Error).message);
+    }
+
     const reply = decision?.message?.trim() || "Done.";
     return json({ reply, cards: packet.today_cards, usage, packet, trace }, 200);
   } catch (error) {
@@ -563,7 +591,7 @@ ATHLETE CONTEXT (durable profile, ACTIVE injuries, safety_hints with banned move
 ${JSON.stringify(packet, null, 2)}`;
 }
 
-async function decide(systemPrompt: string, messages: ChatMsg[]): Promise<{ decision: Decision | null; usage: Usage }> {
+async function decide(systemPrompt: string, messages: ChatMsg[]): Promise<{ decision: Decision | null; usage: Usage; provider: string }> {
   // Provider chain: try LLM_PROVIDER first; on parse/API failure, fall back to the other.
   const order = LLM_PROVIDER === "gemini"
     ? (LLM_FALLBACK ? ["gemini", "deepseek"] as const : ["gemini"] as const)
@@ -576,7 +604,7 @@ async function decide(systemPrompt: string, messages: ChatMsg[]): Promise<{ deci
         ? await callGemini(systemPrompt, messages)
         : await callDeepSeek(systemPrompt, messages);
       if (result.decision !== null) {
-        return { decision: result.decision, usage: result.usage };
+        return { decision: result.decision, usage: result.usage, provider };
       }
       lastErr = { provider, reason: result.error ?? "no decision" };
       console.warn(`[coach-chat] ${provider} failed: ${lastErr.reason.slice(0, 200)}; falling back...`);
@@ -589,6 +617,9 @@ async function decide(systemPrompt: string, messages: ChatMsg[]): Promise<{ deci
   return {
     decision: { action: "reply", message: "I hit a snag reaching my brain just now - try that again?" },
     usage: { prompt: 0, output: 0, total: 0 },
+    // On total failure surface the last attempted provider so analytics can
+    // still attribute the cost-zero row. Usage=0 makes the failure visible.
+    provider: order[order.length - 1] ?? "unknown",
   };
 }
 
@@ -676,6 +707,59 @@ async function callDeepSeek(systemPrompt: string, messages: ChatMsg[]): Promise<
 }
 
 function emptyUsage(): Usage { return { prompt: 0, output: 0, total: 0 }; }
+
+// ---- B-006: cost analytics ──────────────────────────────────────────────────
+// Frozen per-provider USD rates per 1M tokens (public API rates, approximate).
+// Edit this object when provider pricing changes; both helpers read from it.
+//   DeepSeek V3 (deepseek-chat):  $0.27 input / $1.10 output per 1M tokens
+//   Gemini 2.5 Flash:            $0.10 input / $0.40 output per 1M tokens
+const COST_PER_MTOK_USD: Readonly<Record<string, Readonly<{ input: number; output: number }>>> = Object.freeze({
+  deepseek: Object.freeze({ input: 0.27, output: 1.10 }),
+  gemini:   Object.freeze({ input: 0.10, output: 0.40 }),
+});
+
+// Pure: estimate USD cost for one provider's usage. Returns 0 for unknown
+// providers so analytics rows never show a fabricated number.
+function estimateCostUsd(provider: string, u: Usage): number {
+  const rate = COST_PER_MTOK_USD[provider];
+  if (!rate) return 0;
+  const usd = (u.prompt / 1_000_000) * rate.input + (u.output / 1_000_000) * rate.output;
+  // Round to 8 decimal places so the numeric(8,6) column is exact. Caller
+  // sends a JS number; Supabase serializes bigint / numeric columns fine.
+  return Math.round(usd * 1e8) / 1e8;
+}
+
+// Persist one row to coach_usage_log for every coach-chat turn.
+// Errors are swallowed (logged via console.error) so a logging failure can
+// NEVER break the user-facing response.
+async function logCoachUsage(
+  supabase: Supa,
+  userId: string,
+  data: {
+    provider: string;
+    model: string;
+    usage: Usage;
+    turn_count: number;
+    had_replan: boolean;
+    latency_ms: number;
+  },
+): Promise<void> {
+  const cost = estimateCostUsd(data.provider, data.usage);
+  const { error } = await supabase.from("coach_usage_log").insert({
+    user_id: userId,
+    provider: data.provider,
+    model: data.model,
+    prompt_tokens: data.usage.prompt,
+    output_tokens: data.usage.output,
+    total_tokens: data.usage.total,
+    // 8-decimal cap to fit numeric(8,6) exactly.
+    estimated_cost_usd: Math.round(cost * 1e8) / 1e8,
+    turn_count: data.turn_count,
+    had_replan: data.had_replan,
+    latency_ms: data.latency_ms,
+  });
+  if (error) console.error("[coach-chat] coach_usage_log insert error:", error.message);
+}
 
 /**
  * Parse the model's JSON decision. Strips markdown fences and tries a
