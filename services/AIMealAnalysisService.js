@@ -42,6 +42,7 @@ export class AIMealAnalysisService {
         8. **AVOID ROUNDING TO 100:** Look at the image. "About 100g" is lazy — "about 135g" or "about 160g" is better. Round to the nearest 5g only when genuinely uncertain.
         9. **LIQUID / BEVERAGE ESTIMATION:** A standard drinking glass ≈ 240ml, a large glass ≈ 350ml, a coffee mug ≈ 300ml. For milk/juice in a glass: fill height × glass diameter² × 0.78 ≈ ml.
         10. **FORMATTING:** Use **Title Case** for all food names. Include preparation method if visible (Grilled Chicken Breast, not just Chicken Breast).
+        11. **UNFAMILIAR CUISINES:** For dishes outside Western/Brazilian norms (Asian, Latin American, African, Middle Eastern, South Asian presentations), anchor on DENSITY (rule 7) + the closest visual reference (rule 6) + the structural pattern (rules 3-4 bowl/mixed-plate). Name what you SEE — do not translate ingredients into Western equivalents (rice stays "Rice", not "Grain"; tortillas stay "Corn Tortillas", not "Flatbread"). Never invent a cuisine you're unsure of.
 
         EXAMPLES (VISION + TEXT MODE):
 
@@ -71,6 +72,28 @@ export class AIMealAnalysisService {
           {"name": "Flat White (Coffee + Milk)", "portionGrams": 225, "confidence": 0.82}
         ]}
 
+        EXAMPLE 4:
+        Input: A photo of a donburi bowl: a bed of white rice topped with sliced grilled chicken teriyaki, a soft-boiled egg cut in half, shredded cabbage, and a sprinkle of sesame seeds. User text: "chicken donburi for lunch"
+        Good Output:
+        {"success": true, "mealName": "Chicken Teriyaki Donburi Bowl", "ingredients": [
+          {"name": "Steamed White Rice", "portionGrams": 180, "confidence": 0.92},
+          {"name": "Grilled Chicken Teriyaki", "portionGrams": 130, "confidence": 0.88},
+          {"name": "Soft-Boiled Egg", "portionGrams": 50, "confidence": 0.90},
+          {"name": "Shredded Cabbage", "portionGrams": 35, "confidence": 0.82},
+          {"name": "Sesame Seeds", "portionGrams": 3, "confidence": 0.85}
+        ]}
+
+        EXAMPLE 5:
+        Input: A photo of an Indian thali: a steel plate with basmati rice, chicken tikka masala, dal (lentil curry), a small portion of cucumber raita, and one roti. User text: "indian thali lunch"
+        Good Output:
+        {"success": true, "mealName": "Indian Thali with Chicken Tikka Masala and Rice", "ingredients": [
+          {"name": "Basmati Rice (Cooked)", "portionGrams": 150, "confidence": 0.88},
+          {"name": "Chicken Tikka Masala", "portionGrams": 160, "confidence": 0.85},
+          {"name": "Dal (Lentil Curry)", "portionGrams": 100, "confidence": 0.80},
+          {"name": "Cucumber Raita", "portionGrams": 50, "confidence": 0.82},
+          {"name": "Roti", "portionGrams": 40, "confidence": 0.85}
+        ]}
+
         OUTPUT: Return ONLY valid JSON.`;
       } else {
         // SCENARIO B: Text Only
@@ -87,7 +110,7 @@ export class AIMealAnalysisService {
            - Egg (one large): 50g
            - Cheese (one slice / matchbox-sized): 30-45g
            - Nut butter (one tablespoon): 15-20g
-           - Oil/butler (one tablespoon): 15g
+           - Oil/butter (one tablespoon): 15g
            - Potato (one medium baked): 150g
            - Banana, apple, orange (one medium): 120-150g
            - Berries (one cup): 120-150g
@@ -97,6 +120,7 @@ export class AIMealAnalysisService {
         4. **NO ZERO GRAMS:** Never return 0g. Minimum positive portion: 5g (for garnishes like herbs).
         5. **FORMATTING:** Use **Title Case** for all food names. Include preparation method where standard (Grilled Salmon, not just Salmon).
         6. **MEAL COMPOSITIONS:** When a meal lists multiple foods (e.g., "chicken rice and broccoli"), treat each as a separate ingredient with its own portion estimate. Do NOT bundle them.
+        7. **NON-ANCHORED FOODS:** For foods NOT on the anchor list above (tofu, tempeh, regional grains, unfamiliar vegetables, ethnic dishes), extrapolate using DENSITY (oils/nut butters/cheese = high → small portions; vegetables/broths = low → visually larger portions; meats/eggs/tofu = medium) and the closest category serving size. When in doubt, default to the SAME anchor pattern as the closest listed food (e.g., tofu → treat like chicken breast; chickpea/lentil curry → treat like a legume + sauce). Do NOT skip the food or refuse to estimate.
 
         EXAMPLES (TEXT ONLY MODE):
 
@@ -122,6 +146,25 @@ export class AIMealAnalysisService {
         {"success": true, "mealName": "Bagel with Cream Cheese", "ingredients": [
           {"name": "Bagel", "portionGrams": 70, "confidence": 0.80},
           {"name": "Cream Cheese", "portionGrams": 20, "confidence": 0.75}
+        ]}
+
+        EXAMPLE 4:
+        Input: "chicken tikka masala with basmati rice and a small naan"
+        Good Output:
+        {"success": true, "mealName": "Chicken Tikka Masala with Basmati Rice and Naan", "ingredients": [
+          {"name": "Chicken Tikka Masala", "portionGrams": 200, "confidence": 0.82},
+          {"name": "Basmati Rice (Cooked)", "portionGrams": 150, "confidence": 0.85},
+          {"name": "Naan Bread", "portionGrams": 60, "confidence": 0.80}
+        ]}
+
+        EXAMPLE 5:
+        Input: "two fish tacos with cabbage slaw and lime crema"
+        Good Output:
+        {"success": true, "mealName": "Fish Tacos with Cabbage Slaw and Lime Crema", "ingredients": [
+          {"name": "Corn Tortillas", "portionGrams": 50, "confidence": 0.90},
+          {"name": "Grilled Fish", "portionGrams": 120, "confidence": 0.82},
+          {"name": "Cabbage Slaw", "portionGrams": 60, "confidence": 0.85},
+          {"name": "Lime Crema", "portionGrams": 25, "confidence": 0.78}
         ]}
 
         OUTPUT: Return ONLY valid JSON.`;
