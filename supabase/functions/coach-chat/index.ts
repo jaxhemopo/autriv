@@ -10,7 +10,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders, json } from "../_shared/http.ts";
-import { assembleContextPacket, saveCardWithSafety, type Supa } from "../_shared/coach.ts";
+import { assembleContextPacket, saveCardWithSafety, type SafetyHint, type Supa } from "../_shared/coach.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -76,7 +76,7 @@ serve(async (req) => {
       // knows exactly what to avoid on the re-plan.
       const violationList = rejected.violations?.map((v) => `${v.exercise} (matches: ${v.restriction})`).join("; ") ?? "unknown";
       const allBanned = packet?.safety_hints
-        ?.flatMap((h: Record<string, unknown>) => h.banned_keywords as string[] ?? [])
+        ?.flatMap((h: SafetyHint) => h.banned_keywords ?? [])
         ?.filter(Boolean) ?? [];
       const bannedStr = allBanned.length > 0
         ? `\n\nFULL LIST of BANNED keywords for this athlete — do NOT use any exercise whose name contains these: ${allBanned.join(", ")}. Pick COMPLETELY different movements.`
