@@ -193,14 +193,31 @@ export async function assembleContextPacket(
     .maybeSingle();
 
   // All of today's live cards (one per session type). Skipped cards are ignored.
+  // Column projection: the model only needs id/workout_type/title/coach_note/status/exercises
+  // to reason about today's sessions. user_id/card_date/created_at/updated_at/adapted_from are
+  // runtime/audit metadata that wastes tokens. Token trim (Phase 1, see BACKLOG B-001).
+  // Keep `id` and `workout_type` because coach-chat's runTool uses them for routing
+  // edit_exercise/adapt_card to the right slot and threading adapted_from lineage.
   const { data: todayRaw } = await supabase
     .from("agent_workout_cards")
-    .select("*")
+    .select("id, workout_type, title, coach_note, status, exercises")
     .eq("user_id", userId)
     .eq("card_date", date)
     .neq("status", "skipped")
     .order("created_at", { ascending: true });
-  const today_cards = (todayRaw ?? []) as Record<string, unknown>[];
+  const today_cards: Record<string, unknown>[] = (todayRaw ?? []).map((c: Record<string, unknown>) => ({
+    ...c,
+    exercises: Array.isArray(c.exercises)
+      ? (c.exercises as Record<string, unknown>[]).map((e) => ({
+          name: e?.name ?? null,
+          canonical_id: e?.canonical_id ?? null,
+          prescription: e?.prescription ?? null,
+          // logged retained so the model can reference prior actuals on a future
+          // session. video_link is UI-only — stripped to save tokens.
+          logged: e?.logged ?? null,
+        }))
+      : [],
+  }));
   const today_card = today_cards.find((c) => c.status === "planned") ?? today_cards[0] ?? null;
 
   // Active macro plan position (null-safe). today_focus derives from the positional split
@@ -226,20 +243,26 @@ export async function assembleContextPacket(
     }
   }
 
-  const program: Record<string, unknown> = programRow
-    ? {
-        plan_exists: programRow.plan_exists ?? false,
-        program_length_weeks: programRow.program_length_weeks ?? null,
-        current_week: programRow.current_week ?? null,
-        phase_index: programRow.phase_index ?? null,
-        phase_name: programRow.phase_name ?? null,
-        block_intent: programRow.block_intent ?? null,
-        target_date: programRow.target_date ?? null,
-        split,
-        today_focus,
-        coach_rationale: programRow.coach_rationale ?? null,
-      }
-    : { plan_exists: false };
+  // Cap coach_rationale: free-form audit text, easy to bloat. 400 chars ≈ 100 tokens,
+  // enough for "why this block exists" context without spilling.
+  const COACH_RATIONALE_MAX = 400;
+  const rationale = typeof programRow?.coach_rationale === "string"
+    ? (programRow.coach_rationale as string).slice(0, COACH_RATIONALE_MAX)
+    : null;
+  // Build program payload omitting null fields. Cuts tokens when the athlete has no
+  // formal plan yet (plan_exists=false today → only that flag ships). Token trim.
+  const program: Record<string, unknown> = { plan_exists: programRow?.plan_exists ?? false };
+  if (programRow) {
+    if (programRow.program_length_weeks != null) program.program_length_weeks = programRow.program_length_weeks;
+    if (programRow.current_week != null) program.current_week = programRow.current_week;
+    if (programRow.phase_index != null) program.phase_index = programRow.phase_index;
+    if (programRow.phase_name) program.phase_name = programRow.phase_name;
+    if (programRow.block_intent) program.block_intent = programRow.block_intent;
+    if (programRow.target_date) program.target_date = programRow.target_date;
+    if (split.length > 0) program.split = split;
+    if (today_focus) program.today_focus = today_focus;
+    if (rationale) program.coach_rationale = rationale;
+  }
 
   // Proactive safety: compute banned-movement keywords from severe injuries so the
   // model can avoid them on the FIRST attempt, not just after a rejection.
