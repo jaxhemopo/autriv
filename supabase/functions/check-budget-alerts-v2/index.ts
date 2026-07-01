@@ -55,9 +55,16 @@ serve(async (req) => {
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
 
     // Validate the caller's JWT — a real authenticated user is required.
-    // (Admin role-gating would happen here if/when Jackson wants it.)
     const { data: { user }, error: authError } = await supabase.auth.getUser(token);
     if (authError || !user) return json({ error: "Unauthorized" }, 401);
+
+    // Admin role-gate (M-019): require caller to have admin role in JWT.
+    // Supabase stores the role claim in user.app_metadata.role.
+    // If Jackson's account doesn't have role='admin' set in the JWT, update it via:
+    //   supabase.auth.admin.updateUserById(id, { app_metadata: { role: 'admin' } })
+    // or via the Supabase dashboard → Authentication → Users → edit metadata.
+    const isAdmin = (user.app_metadata as Record<string, unknown>)?.role === 'admin';
+    if (!isAdmin) return json({ error: "Forbidden: admin only" }, 403);
 
     const body = await req.json().catch(() => ({}));
     const threshold = Number.isFinite(body?.threshold)
