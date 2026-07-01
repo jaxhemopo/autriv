@@ -412,18 +412,29 @@ Deno.test("checkViolations - 'Incline DB Press' IS caught by 'db press' keyword 
   assertEquals(result[0].exercise, "Incline DB Press");
 });
 
-Deno.test("checkViolations - 'Incline Barbell Press' is NOT caught (implement-prefix substring gap remains)", () => {
-  // Documents the REMAINING substring boundary: "incline barbell press"
-  // does not contain any of the shoulder banned keywords (no "incline press",
-  // no "db press", no "dumbbell press", etc.). The catastrophic-only backstop
-  // is intentionally a simple substring matcher; implement-prefixed long-tail
-  // variants ("Smith Machine Press", "Arnold Press", "Incline Barbell Press")
-  // still slip through. The model + injury cards handle the long tail.
+Deno.test("checkViolations - 'Incline Barbell Press' IS caught by 'barbell press' keyword (M-007 part 2 mitigation)", () => {
+  // M-007 part 2 mitigation: the shoulder region now lists "barbell press",
+  // "arnold press", "cable press", "machine press". "Incline Barbell Press"
+  // lowercased contains "barbell press" as a substring and is therefore flagged.
   const result = checkViolations(
     [{ name: "Incline Barbell Press" }],
     [{ restriction_type: null, body_part: "Left Shoulder" }],
   );
-  // Incline Barbell Press is NOT flagged - by design (substring matcher trade-off).
+  assertEquals(result.length, 1);
+  assertEquals(result[0].restriction, "severe:shoulder");
+  assertEquals(result[0].exercise, "Incline Barbell Press");
+});
+
+Deno.test("checkViolations - 'Landmine Press' is NOT caught (substring gap remains)", () => {
+  // Remaining substring boundary: "landmine press" doesn't contain any banned
+  // shoulder keyword. The catastrophic-only backstop is intentionally a simple
+  // substring matcher; this is the canary exercise documenting the trade-off.
+  // A future cycle could either add "landmine press" to the shoulder list or
+  // pivot to a token-based matcher (deferred - see M-007).
+  const result = checkViolations(
+    [{ name: "Landmine Press" }],
+    [{ restriction_type: null, body_part: "Left Shoulder" }],
+  );
   assertEquals(result, []);
 });
 
@@ -494,7 +505,78 @@ Deno.test("checkViolations - new knee keywords don't fire on shoulder injury (no
 });
 
 // -----------------------------------------------------------------------------
-// computeSafetyHints
+
+// M-007 part 2 mitigation: positive coverage for implement-prefix keywords
+
+Deno.test("checkViolations - severe shoulder injury: now blocks barbell / arnold / cable / machine / chest / smith-machine press", () => {
+  // M-007 part 2 mitigation: the five new implement-prefix synonyms close
+  // the substring gaps cycle 17 documented as remaining. "barbell press"
+  // catches Incline / Standing / Decline Barbell Press variants. "arnold
+  // press" catches Arnold Press. "cable press" catches Cable Press and
+  // Cable Shoulder Press. "machine press" catches Machine Press, Machine
+  // Shoulder Press, AND Smith Machine Press (because "smith machine press"
+  // lowercased contains "machine press" as a substring at position 6).
+  // "chest press" catches Machine Chest Press, Dumbbell Chest Press, Cable
+  // Chest Press, Incline Chest Press, etc. (horizontal chest presses load
+  // the shoulders via adduction/internal rotation, so banning them under
+  // a severe shoulder injury is correct).
+  //
+  // Bicep Curl is a safe control - no shoulder load. Pec Deck and Chest
+  // Fly are safe controls - chest isolation that doesn't load the
+  // shoulders via the banned keyword patterns.
+  const result = checkViolations(
+    [
+      { name: "Incline Barbell Press" },
+      { name: "Arnold Press" },
+      { name: "Cable Press" },
+      { name: "Standing Barbell Press" },
+      { name: "Machine Press" },
+      { name: "Smith Machine Press" },
+      { name: "Machine Chest Press" },
+      { name: "Dumbbell Chest Press" },
+      { name: "Cable Chest Press" },
+      { name: "Incline Chest Press" },
+      { name: "Bicep Curl" },
+      { name: "Pec Deck" },
+      { name: "Chest Fly" },
+    ],
+    [{ restriction_type: null, body_part: "Left Shoulder" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Incline Barbell Press"));
+  assert(flagged.has("Arnold Press"));
+  assert(flagged.has("Cable Press"));
+  assert(flagged.has("Standing Barbell Press"));
+  assert(flagged.has("Machine Press"));
+  assert(flagged.has("Smith Machine Press"));
+  assert(flagged.has("Machine Chest Press"));
+  assert(flagged.has("Dumbbell Chest Press"));
+  assert(flagged.has("Cable Chest Press"));
+  assert(flagged.has("Incline Chest Press"));
+  assert(!flagged.has("Bicep Curl"));
+  assert(!flagged.has("Pec Deck"));
+  assert(!flagged.has("Chest Fly"));
+  assertEquals(result.length, 10);
+});
+
+Deno.test("checkViolations - new shoulder keywords don't fire on knee injury (no cross-region leakage)", () => {
+  // The four new shoulder implement-prefix keywords must NOT leak onto a knee
+  // injury - a knee-injured athlete should still be able to do Incline Barbell
+  // Press if their shoulder is healthy. Structural invariant: the substring
+  // matcher only fires when both body_part contains the region AND exercise
+  // contains a banned keyword; the regression guard documents this for future.
+  const result = checkViolations(
+    [
+      { name: "Incline Barbell Press" },
+      { name: "Arnold Press" },
+      { name: "Smith Machine Press" },
+      { name: "Cable Press" },
+    ],
+    [{ restriction_type: null, body_part: "Right Knee" }],
+  );
+  assertEquals(result, []);
+});
+
 // -----------------------------------------------------------------------------
 
 Deno.test("computeSafetyHints - empty severe rows => empty hints", () => {

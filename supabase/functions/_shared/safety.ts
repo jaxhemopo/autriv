@@ -64,7 +64,7 @@ export const SEVERE_BODYPART_BANS: Record<string, string[]> = {
   "lower-back": ["deadlift", "rdl", "romanian", "good morning", "barbell row", "back squat", "front squat", "bent over", "bent-over"],
   spine: ["deadlift", "rdl", "romanian", "good morning", "barbell row", "back squat", "front squat", "overhead press"],
   rib: ["rotation", "russian twist", "woodchop", "wood chop", "side bend", "landmine"],
-  shoulder: ["overhead press", "ohp", "military press", "push press", "bench press", "incline press", "snatch", "jerk", "lateral raise", "pull-up", "pullup", "dip", "db press", "dumbbell press", "db bench", "dumbbell bench", "flat bench", "flat press", "upright row", "front raise", "rear delt"],
+  shoulder: ["overhead press", "ohp", "military press", "push press", "bench press", "incline press", "snatch", "jerk", "lateral raise", "pull-up", "pullup", "dip", "db press", "dumbbell press", "db bench", "dumbbell bench", "flat bench", "flat press", "upright row", "front raise", "rear delt", "barbell press", "arnold press", "cable press", "machine press", "chest press"],
   elbow: ["curl", "extension", "press", "pull-up", "pullup", "chin-up", "dip"],
   wrist: ["curl", "press", "pull-up", "pullup", "front squat", "clean"],
 };
