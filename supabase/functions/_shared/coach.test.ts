@@ -371,9 +371,10 @@ Deno.test("checkViolations - Achilles tendinopathy case: no calf raises, no jump
 Deno.test("checkViolations - severe shoulder injury: blocks all pressing and pull-ups", () => {
   // The shoulder region kws include: overhead press, ohp, military press,
   // push press, snatch, jerk, lateral raise, pull-up, pullup, dip,
-  // bench press, incline press. Note: "incline press" requires the literal
-  // substring "incline press" - "Incline DB Press" has "db " between them
-  // and is therefore NOT caught. Use "Incline Press" to test the keyword.
+  // bench press, incline press, db press, dumbbell press, db bench,
+  // dumbbell bench, flat bench, flat press, upright row, front raise,
+  // rear delt. The "Incline Press" form below uses the literal "incline press"
+  // substring; for the DB-prefixed form, see the dedicated M-007 tests below.
   const result = checkViolations(
     [
       { name: "Overhead Press" },
@@ -396,18 +397,99 @@ Deno.test("checkViolations - severe shoulder injury: blocks all pressing and pul
   assert(!flagged.has("Goblet Squat"));
 });
 
-Deno.test("checkViolations - 'Incline DB Press' is NOT caught by 'incline press' (substring gap is intentional)", () => {
-  // Documents the known substring boundary: "incline db press" doesn't contain
-  // the literal substring "incline press" (the "db " intervenes). This is the
-  // trade-off the backstop takes for simplicity - the model + injury cards
-  // handle the long tail, and "DB Incline Press" or "Incline Barbell Press"
-  // would similarly slip through. The catch-all still works for the common
-  // bare-name case ("Incline Press", "Bench Press", "Overhead Press").
+Deno.test("checkViolations - 'Incline DB Press' IS caught by 'db press' keyword (M-007 partial mitigation)", () => {
+  // M-007 partial mitigation: the shoulder region now lists "db press",
+  // "dumbbell press", "db bench", "dumbbell bench", "flat bench", "flat press"
+  // as banned keywords. This closes the substring gap for the most common
+  // DB / dumbbell bench-press variants. "Incline DB Press" lowercased contains
+  // the substring "db press" at position 8, so it IS flagged.
   const result = checkViolations(
     [{ name: "Incline DB Press" }],
     [{ restriction_type: null, body_part: "Left Shoulder" }],
   );
-  // Incline DB Press is NOT flagged - by design.
+  assertEquals(result.length, 1);
+  assertEquals(result[0].restriction, "severe:shoulder");
+  assertEquals(result[0].exercise, "Incline DB Press");
+});
+
+Deno.test("checkViolations - 'Incline Barbell Press' is NOT caught (implement-prefix substring gap remains)", () => {
+  // Documents the REMAINING substring boundary: "incline barbell press"
+  // does not contain any of the shoulder banned keywords (no "incline press",
+  // no "db press", no "dumbbell press", etc.). The catastrophic-only backstop
+  // is intentionally a simple substring matcher; implement-prefixed long-tail
+  // variants ("Smith Machine Press", "Arnold Press", "Incline Barbell Press")
+  // still slip through. The model + injury cards handle the long tail.
+  const result = checkViolations(
+    [{ name: "Incline Barbell Press" }],
+    [{ restriction_type: null, body_part: "Left Shoulder" }],
+  );
+  // Incline Barbell Press is NOT flagged - by design (substring matcher trade-off).
+  assertEquals(result, []);
+});
+
+// -----------------------------------------------------------------------------
+// checkViolations - M-007 partial mitigation: positive coverage for new keywords
+// -----------------------------------------------------------------------------
+
+Deno.test("checkViolations - severe knee injury: now blocks goblet/bulgarian/pistol", () => {
+  // M-007 partial mitigation: the knee region now lists "goblet squat",
+  // "goblet", "bulgarian", "pistol" as banned keywords. These are all
+  // significant knee-loading movements that previously slipped through.
+  const result = checkViolations(
+    [
+      { name: "Goblet Squat" },
+      { name: "Bulgarian Split Squat" },
+      { name: "Pistol Squat" },
+      { name: "Bodyweight Squat" }, // caught by existing "squat" kw
+    ],
+    [{ restriction_type: null, body_part: "Right Knee" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Goblet Squat"));
+  assert(flagged.has("Bulgarian Split Squat"));
+  assert(flagged.has("Pistol Squat"));
+  assert(flagged.has("Bodyweight Squat"));
+  assertEquals(result.length, 4);
+});
+
+Deno.test("checkViolations - severe shoulder injury: now blocks DB / flat / upright / front raise / rear delt", () => {
+  // M-007 partial mitigation: the shoulder region now lists "db press",
+  // "dumbbell press", "db bench", "dumbbell bench", "flat bench", "flat press",
+  // "upright row", "front raise", "rear delt" as banned keywords.
+  const result = checkViolations(
+    [
+      { name: "DB Bench Press" },
+      { name: "Seated Dumbbell Press" },
+      { name: "Flat Bench Press" },
+      { name: "Standing DB Press" },
+      { name: "Upright Row" },
+      { name: "Front Raise" },
+      { name: "Rear Delt Fly" },
+      { name: "Bicep Curl" }, // safe
+    ],
+    [{ restriction_type: null, body_part: "Left Shoulder" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("DB Bench Press"));
+  assert(flagged.has("Seated Dumbbell Press"));
+  assert(flagged.has("Flat Bench Press"));
+  assert(flagged.has("Standing DB Press"));
+  assert(flagged.has("Upright Row"));
+  assert(flagged.has("Front Raise"));
+  assert(flagged.has("Rear Delt Fly"));
+  assert(!flagged.has("Bicep Curl"));
+  assertEquals(result.length, 7);
+});
+
+Deno.test("checkViolations - new knee keywords don't fire on shoulder injury (no cross-region leakage)", () => {
+  // The "goblet" / "bulgarian" / "pistol" keywords live ONLY on the knee row.
+  // A shoulder injury should not be flagged for these movements.
+  const result = checkViolations(
+    [{ name: "Goblet Squat" }, { name: "Bulgarian Split Squat" }, { name: "Pistol Squat" }],
+    [{ restriction_type: null, body_part: "Right Shoulder" }],
+  );
+  // Goblet Squat is shoulder-suggested in the prompt for tight shoulders
+  // (line 195/236 of coach-chat prompt) so it MUST stay safe under shoulder ban.
   assertEquals(result, []);
 });
 

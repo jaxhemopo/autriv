@@ -56,7 +56,7 @@ export const SEVERE_BODYPART_BANS: Record<string, string[]> = {
   hamstring: ["deadlift", "rdl", "romanian", "good morning", "leg curl", "lunge", "split squat", "sprint", "running", "run", "bound", "swing", "nordic", "glute-ham", "glute ham"],
   calf: ["calf raise", "jump", "plyo", "box jump", "depth jump", "sprint", "running", "run", "bound", "hop", "pogo", "skip"],
   achilles: ["calf raise", "jump", "plyo", "box jump", "depth jump", "sprint", "running", "run", "bound", "hop", "pogo", "skip"],
-  knee: ["squat", "lunge", "split squat", "leg extension", "leg press", "jump", "plyo", "box jump", "step-up", "step up", "sprint", "running", "run"],
+  knee: ["squat", "lunge", "split squat", "leg extension", "leg press", "jump", "plyo", "box jump", "step-up", "step up", "sprint", "running", "run", "goblet squat", "goblet", "bulgarian", "pistol"],
   quad: ["squat", "lunge", "split squat", "leg extension", "leg press", "step-up", "step up"],
   groin: ["adduction", "lunge", "split squat", "lateral", "skater", "cossack", "sumo"],
   hip: ["squat", "lunge", "deadlift", "hip thrust", "split squat"],
@@ -64,7 +64,7 @@ export const SEVERE_BODYPART_BANS: Record<string, string[]> = {
   "lower-back": ["deadlift", "rdl", "romanian", "good morning", "barbell row", "back squat", "front squat", "bent over", "bent-over"],
   spine: ["deadlift", "rdl", "romanian", "good morning", "barbell row", "back squat", "front squat", "overhead press"],
   rib: ["rotation", "russian twist", "woodchop", "wood chop", "side bend", "landmine"],
-  shoulder: ["overhead press", "ohp", "military press", "push press", "bench press", "incline press", "snatch", "jerk", "lateral raise", "pull-up", "pullup", "dip"],
+  shoulder: ["overhead press", "ohp", "military press", "push press", "bench press", "incline press", "snatch", "jerk", "lateral raise", "pull-up", "pullup", "dip", "db press", "dumbbell press", "db bench", "dumbbell bench", "flat bench", "flat press", "upright row", "front raise", "rear delt"],
   elbow: ["curl", "extension", "press", "pull-up", "pullup", "chin-up", "dip"],
   wrist: ["curl", "press", "pull-up", "pullup", "front squat", "clean"],
 };

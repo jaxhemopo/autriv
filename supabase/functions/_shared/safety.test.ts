@@ -258,12 +258,82 @@ Deno.test("safety.checkViolations - unknown restriction_type is silently ignored
   assertEquals(result, []);
 });
 
-Deno.test("safety.checkViolations - 'Incline DB Press' is NOT caught by 'incline press' (substring gap is intentional)", () => {
-  // The catastrophic-only backstop is intentionally a simple substring matcher.
-  // 'Incline DB Press' has 'DB' between 'incline' and 'press', so the substring
-  // 'incline press' does not match. The model + injury cards handle the long tail.
+Deno.test("safety.checkViolations - 'Incline DB Press' IS caught by 'db press' keyword (M-007 partial mitigation)", () => {
+  // M-007 partial mitigation: the shoulder region now lists "db press",
+  // "dumbbell press", etc. "Incline DB Press" lowercased contains "db press"
+  // as a substring and is therefore flagged.
   const severe = [{ restriction_type: null, body_part: "Right Shoulder" }];
   const result = checkViolations([{ name: "Incline DB Press" }], severe);
+  assertEquals(result.length, 1);
+  assertEquals(result[0].restriction, "severe:shoulder");
+  assertEquals(result[0].exercise, "Incline DB Press");
+});
+
+Deno.test("safety.checkViolations - 'Incline Barbell Press' is NOT caught (implement-prefix gap remains)", () => {
+  // Remaining substring boundary: "incline barbell press" doesn't contain any
+  // banned shoulder keyword. The catastrophic-only backstop is intentionally a
+  // simple substring matcher; long-tail implement-prefixed variants still slip.
+  const severe = [{ restriction_type: null, body_part: "Right Shoulder" }];
+  const result = checkViolations([{ name: "Incline Barbell Press" }], severe);
+  assertEquals(result, []);
+});
+
+// -----------------------------------------------------------------------------
+// M-007 partial mitigation: positive coverage for new keywords
+// -----------------------------------------------------------------------------
+
+Deno.test("safety.checkViolations - severe knee: now blocks goblet/bulgarian/pistol", () => {
+  const severe = [{ restriction_type: null, body_part: "Right Knee" }];
+  const result = checkViolations(
+    [
+      { name: "Goblet Squat" },
+      { name: "Bulgarian Split Squat" },
+      { name: "Pistol Squat" },
+      { name: "Bodyweight Squat" },
+    ],
+    severe,
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Goblet Squat"));
+  assert(flagged.has("Bulgarian Split Squat"));
+  assert(flagged.has("Pistol Squat"));
+  assert(flagged.has("Bodyweight Squat"));
+  assertEquals(result.length, 4);
+});
+
+Deno.test("safety.checkViolations - severe shoulder: now blocks DB / flat / upright / front raise / rear delt", () => {
+  const severe = [{ restriction_type: null, body_part: "Left Shoulder" }];
+  const result = checkViolations(
+    [
+      { name: "DB Bench Press" },
+      { name: "Seated Dumbbell Press" },
+      { name: "Flat Bench Press" },
+      { name: "Standing DB Press" },
+      { name: "Upright Row" },
+      { name: "Front Raise" },
+      { name: "Rear Delt Fly" },
+      { name: "Bicep Curl" },
+    ],
+    severe,
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("DB Bench Press"));
+  assert(flagged.has("Seated Dumbbell Press"));
+  assert(flagged.has("Flat Bench Press"));
+  assert(flagged.has("Standing DB Press"));
+  assert(flagged.has("Upright Row"));
+  assert(flagged.has("Front Raise"));
+  assert(flagged.has("Rear Delt Fly"));
+  assert(!flagged.has("Bicep Curl"));
+  assertEquals(result.length, 7);
+});
+
+Deno.test("safety.checkViolations - new knee keywords don't fire on shoulder injury (no cross-region leakage)", () => {
+  const severe = [{ restriction_type: null, body_part: "Right Shoulder" }];
+  const result = checkViolations(
+    [{ name: "Goblet Squat" }, { name: "Bulgarian Split Squat" }, { name: "Pistol Squat" }],
+    severe,
+  );
   assertEquals(result, []);
 });
 
