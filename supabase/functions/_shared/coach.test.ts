@@ -28,6 +28,7 @@ import {
   normalizeName,
   SEVERE_BODYPART_BANS,
   SEVERE_RESTRICTIONS,
+  summarizeLogged,
 } from "./coach.ts";
 import type { TrainingProfile, Violation } from "./coach.ts";
 
@@ -897,4 +898,74 @@ Deno.test("assembleTrainingProfile - integer level 1..3 maps to text vocabulary 
     });
     assertEquals(out?.level, expected, `level=${n} should map to '${expected}'`);
   }
+});
+
+// -----------------------------------------------------------------------------
+// summarizeLogged  (M-005 mitigation)
+// -----------------------------------------------------------------------------
+// Defensive trim for the per-exercise `logged` field. The field's actual shape
+// in prod is undeclared (jsonb is schemaless), so the helper must pass through
+// any non-array shape unchanged and only trim when it sees an array of >2 sets.
+
+Deno.test("summarizeLogged - null and undefined collapse to null", () => {
+  assertEquals(summarizeLogged(null), null);
+  // deno-lint-ignore no-explicit-any
+  assertEquals(summarizeLogged(undefined as any), null);
+});
+
+Deno.test("summarizeLogged - empty array stays empty (don't synthesize data)", () => {
+  assertEquals(summarizeLogged([]), []);
+});
+
+Deno.test("summarizeLogged - single-element array stays single-element", () => {
+  const single = [{ set: 1, weight: 100, reps: 8 }];
+  assertEquals(summarizeLogged(single), single);
+});
+
+Deno.test("summarizeLogged - two-element array stays two-element (no-op)", () => {
+  const two = [
+    { set: 1, weight: 100, reps: 8 },
+    { set: 2, weight: 100, reps: 7 },
+  ];
+  assertEquals(summarizeLogged(two), two);
+});
+
+Deno.test("summarizeLogged - 5-set array trims to [first, last] (M-005 mitigation)", () => {
+  const five = [
+    { set: 1, weight: 60, reps: 10 },
+    { set: 2, weight: 80, reps: 8 },
+    { set: 3, weight: 100, reps: 6 },
+    { set: 4, weight: 100, reps: 5 },
+    { set: 5, weight: 90, reps: 6 },
+  ];
+  const out = summarizeLogged(five) as Array<Record<string, unknown>>;
+  assertEquals(out.length, 2);
+  assertEquals(out[0], five[0]);   // opening work
+  assertEquals(out[1], five[4]);   // closing work
+});
+
+Deno.test("summarizeLogged - object shape passes through unchanged (defensive against shape drift)", () => {
+  // A pre-summarized object (e.g. {top_set, total_volume}) is already bounded
+  // by the writer — don't second-guess the shape.
+  const summary = { top_set: { weight: 100, reps: 8 }, total_sets: 3, total_volume: 2400 };
+  assertEquals(summarizeLogged(summary), summary);
+});
+
+Deno.test("summarizeLogged - scalar values pass through unchanged (defensive against future writers)", () => {
+  // A writer might one day log a single string ("skipped") or a count. Don't
+  // drop the data on the floor just because it's not an array.
+  assertEquals(summarizeLogged("skipped"), "skipped");
+  assertEquals(summarizeLogged(42), 42);
+  assertEquals(summarizeLogged(true), true);
+});
+
+Deno.test("summarizeLogged - 1000-set pathological input trims to 2 elements (token-bomb guard)", () => {
+  // Worst-case: an athlete with deep history has 1000 set rows. Without the
+  // trim this would ship ~1000 objects * ~4 fields = ~4000 tokens per
+  // exercise. The trim caps that at 2 elements regardless of input length.
+  const huge = Array.from({ length: 1000 }, (_, i) => ({ set: i + 1, weight: 100, reps: 5 }));
+  const out = summarizeLogged(huge) as Array<Record<string, unknown>>;
+  assertEquals(out.length, 2);
+  assertEquals(out[0], huge[0]);
+  assertEquals(out[1], huge[999]);
 });

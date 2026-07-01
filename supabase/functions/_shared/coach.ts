@@ -21,6 +21,21 @@ export function normalizeName(s: string): string {
   return String(s ?? "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
+// Defensive trim for the per-exercise `logged` field. M-005 risk: the field is
+// unbounded (one row per set with weight/reps/rpe/tempo etc), so a heavy
+// session's worth of logging can inflate the context packet by hundreds of
+// tokens. In prod, the field is sparse (mostly null) so impact is small
+// today, but the trim is preventive. Two-element summary is enough for the
+// model to reason about progression: the opening work (first set) and the
+// closing work (last set). For non-array shapes (object summary, scalar),
+// pass through unchanged — defensive against shape drift.
+export function summarizeLogged(logged: unknown): unknown {
+  if (logged == null) return null;
+  if (!Array.isArray(logged)) return logged;
+  if (logged.length <= 2) return logged;
+  return [logged[0], logged[logged.length - 1]];
+}
+
 // Severe restriction_type -> banned movement keywords (lowercased substring match).
 // Intentionally crude and small: the catastrophic-only backstop, not a full
 // contraindications table. The model + injury cards handle the long tail.
@@ -318,7 +333,8 @@ export async function assembleContextPacket(
       ? (s.exercises as Record<string, unknown>[]).map((e) => ({
           name: e?.name ?? null,
           canonical_id: e?.canonical_id ?? null,
-          logged: e?.logged ?? null,
+          // M-005 mitigation: bound the unbounded `logged` field. See summarizeLogged.
+          logged: summarizeLogged(e?.logged),
         }))
       : [],
   }));
@@ -350,9 +366,9 @@ export async function assembleContextPacket(
           name: e?.name ?? null,
           canonical_id: e?.canonical_id ?? null,
           prescription: e?.prescription ?? null,
-          // logged retained so the model can reference prior actuals on a future
-          // session. video_link is UI-only — stripped to save tokens.
-          logged: e?.logged ?? null,
+          // M-005 mitigation: bound the unbounded `logged` field. See summarizeLogged.
+          // video_link is UI-only — stripped to save tokens.
+          logged: summarizeLogged(e?.logged),
         }))
       : [],
   }));
