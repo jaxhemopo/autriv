@@ -21,13 +21,15 @@ import {
   assertStringIncludes,
 } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import {
+  assembleTrainingProfile,
   checkViolations,
   computeSafetyHints,
+  levelIntToText,
   normalizeName,
   SEVERE_BODYPART_BANS,
   SEVERE_RESTRICTIONS,
 } from "./coach.ts";
-import type { Violation } from "./coach.ts";
+import type { TrainingProfile, Violation } from "./coach.ts";
 
 // -----------------------------------------------------------------------------
 // normalizeName
@@ -568,4 +570,167 @@ Deno.test("checkViolations - returned Violation shape is { exercise, restriction
   assertEquals(typeof v.exercise, "string");
   assertEquals(typeof v.restriction, "string");
   assertEquals(v.exercise, "Deadlift");
+});
+
+// =============================================================================
+// B-003 step 1: training_profile projection (null-safe, pure helpers)
+// See docs/onboarding-context-capture.md §6 for the design rationale.
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// levelIntToText — mapping the legacy integer 1/2/3 column to text vocabulary
+// -----------------------------------------------------------------------------
+
+Deno.test("levelIntToText - 1 = beginner, 2 = intermediate, 3 = advanced", () => {
+  assertEquals(levelIntToText(1), "beginner");
+  assertEquals(levelIntToText(2), "intermediate");
+  assertEquals(levelIntToText(3), "advanced");
+});
+
+Deno.test("levelIntToText - null / undefined / unknown values map to null (defensive)", () => {
+  // Per design doc: only documented integers get mapped. Anything else (incl.
+  // legacy 0 from old check constraints, or weird future values) is treated as
+  // "not set" so the prompt rule falls back to model judgment, not guesses.
+  assertEquals(levelIntToText(null), null);
+  assertEquals(levelIntToText(undefined), null);
+  assertEquals(levelIntToText(0), null);       // legacy: 0 may exist on older rows
+  assertEquals(levelIntToText(4), null);       // future-proof: out-of-range = null
+  assertEquals(levelIntToText(-1), null);
+  assertEquals(levelIntToText(1.5), null);     // non-integer = null (defensive)
+  // deno-lint-ignore no-explicit-any
+  assertEquals(levelIntToText("2" as any), null);   // wrong type = null, not crash
+});
+
+// -----------------------------------------------------------------------------
+// assembleTrainingProfile — null-safety + collapse-to-null behavior
+// -----------------------------------------------------------------------------
+
+Deno.test("assembleTrainingProfile - null row → null (legacy / no profile)", () => {
+  assertEquals(assembleTrainingProfile(null), null);
+  // deno-lint-ignore no-explicit-any
+  assertEquals(assembleTrainingProfile(undefined as any), null);
+});
+
+Deno.test("assembleTrainingProfile - legacy user (onboarding_complete_v2=false) → null even with level set", () => {
+  // Design doc §6 says `training_profile == null` exactly when the user
+  // hasn't completed onboarding v2. The packet field collapses to null so the
+  // future prompt rule can branch on `null` to surface a banner. Legacy users
+  // with `level=2` from the old 5-step flow STILL collapse — the prompt shouldn't
+  // act on partial data; it should ask the user to fill in the new flow.
+  const out = assembleTrainingProfile({
+    level: 2,
+    equipment_access: null,
+    training_days_per_week: null,
+    preferred_session_minutes: null,
+    preferred_training_window: null,
+    movement_dislikes: [],
+    motivation_text: null,
+    onboarding_complete_v2: false,
+  });
+  assertEquals(out, null);
+});
+
+Deno.test("assembleTrainingProfile - v2 user with all fields populated → full block", () => {
+  const row = {
+    level: 2,
+    equipment_access: "home_gym_full",
+    training_days_per_week: 4,
+    preferred_session_minutes: 45,
+    preferred_training_window: "evening",
+    movement_dislikes: ["running", "box jumps"],
+    motivation_text: "Training for Hyrox in 12 weeks",
+    onboarding_complete_v2: true,
+  };
+  const out = assembleTrainingProfile(row);
+  assert(out !== null, "Expected non-null profile for v2 user");
+  const p = out as TrainingProfile;
+  assertEquals(p.level, "intermediate");
+  assertEquals(p.equipment_access, "home_gym_full");
+  assertEquals(p.days_per_week, 4);
+  assertEquals(p.preferred_session_minutes, 45);
+  assertEquals(p.preferred_training_window, "evening");
+  assertEquals(p.movement_dislikes, ["running", "box jumps"]);
+  assertEquals(p.motivation_text, "Training for Hyrox in 12 weeks");
+  assertEquals(p.onboarding_complete_v2, true);
+});
+
+Deno.test("assembleTrainingProfile - v2 user who skipped step 6 → sparse block (all trainer fields null, no crash)", () => {
+  // Every skippable field is null; user only completed v2 (gating flag true).
+  // The block is still surfaced so the prompt can speak to "you have a profile
+  // but didn't tell me your equipment yet" with grace.
+  const out = assembleTrainingProfile({
+    level: null,
+    equipment_access: null,
+    training_days_per_week: null,
+    preferred_session_minutes: null,
+    preferred_training_window: null,
+    movement_dislikes: [],
+    motivation_text: null,
+    onboarding_complete_v2: true,
+  });
+  assert(out !== null, "Expected non-null profile (collapse rule is gated on v2 flag, not field nullness)");
+  const p = out as TrainingProfile;
+  assertEquals(p.level, null);
+  assertEquals(p.equipment_access, null);
+  assertEquals(p.days_per_week, null);
+  assertEquals(p.preferred_session_minutes, null);
+  assertEquals(p.preferred_training_window, null);
+  assertEquals(p.movement_dislikes, []);
+  assertEquals(p.motivation_text, null);
+  assertEquals(p.onboarding_complete_v2, true);
+});
+
+Deno.test("assembleTrainingProfile - bad types from DB coerce to null (defensive)", () => {
+  // Simulate a DB row with unexpected types — packet must not crash on a single
+  // bad row, the resolver path is forgiving by design.
+  const out = assembleTrainingProfile({
+    level: "two" as unknown as number,         // wrong type
+    equipment_access: 42 as unknown as string,  // wrong type
+    training_days_per_week: "4" as unknown as number, // wrong type
+    preferred_session_minutes: null,
+    preferred_training_window: null,
+    movement_dislikes: "running" as unknown as unknown[], // wrong type (string not array)
+    motivation_text: 500 as unknown as string, // wrong type
+    onboarding_complete_v2: true,
+  });
+  assert(out !== null);
+  const p = out as TrainingProfile;
+  assertEquals(p.level, null);                 // "two" not in {1,2,3}
+  assertEquals(p.equipment_access, null);
+  assertEquals(p.days_per_week, null);
+  assertEquals(p.movement_dislikes, []);       // non-array filters to empty
+  assertEquals(p.motivation_text, null);
+});
+
+Deno.test("assembleTrainingProfile - movement_dislikes filters to string entries only (mixed array defensive)", () => {
+  const out = assembleTrainingProfile({
+    level: null,
+    equipment_access: null,
+    training_days_per_week: null,
+    preferred_session_minutes: null,
+    preferred_training_window: null,
+    movement_dislikes: ["running", 42, "box jumps", null, "ohp", {}],
+    motivation_text: null,
+    onboarding_complete_v2: true,
+  });
+  assert(out !== null);
+  assertEquals(out.movement_dislikes, ["running", "box jumps", "ohp"]);
+});
+
+Deno.test("assembleTrainingProfile - integer level 1..3 maps to text vocabulary through the block", () => {
+  // Integration check: levelIntToText is reachable via the projection helper
+  // (i.e. exported cleanly), and the boundary values all map correctly.
+  for (const [n, expected] of [[1, "beginner"], [2, "intermediate"], [3, "advanced"]] as const) {
+    const out = assembleTrainingProfile({
+      level: n,
+      equipment_access: null,
+      training_days_per_week: null,
+      preferred_session_minutes: null,
+      preferred_training_window: null,
+      movement_dislikes: [],
+      motivation_text: null,
+      onboarding_complete_v2: true,
+    });
+    assertEquals(out?.level, expected, `level=${n} should map to '${expected}'`);
+  }
 });
