@@ -54,6 +54,20 @@ export const SEVERE_BODYPART_BANS: Record<string, string[]> = {
   wrist: ["curl", "press", "pull-up", "pullup", "front squat", "clean"],
 };
 
+// Compact nutrition snapshot for the coach's context packet. Read-only additive
+// bridge so the coach can reference macros, adherence, and last-meal timing in
+// coaching turns ("you're under on protein", "fuel up — heavy session today").
+// Aggregates only — raw meal rows never enter the packet.
+export interface NutritionSummary {
+  has_targets: boolean;
+  has_meals: boolean;
+  today: { calories: number; protein_g: number; carbs_g: number; fat_g: number; meals_logged: number } | null;
+  targets: { calories: number; protein_g: number; carbs_g: number; fat_g: number } | null;
+  adherence_today: { calories_pct: number; protein_pct: number; carbs_pct: number; fat_pct: number } | null;
+  last_meal: { hours_ago: number; name: string } | null;
+  weekly_avg_adherence: { calories_pct: number; protein_pct: number; carbs_pct: number; fat_pct: number } | null;
+}
+
 export interface ContextPacket {
   profile: Record<string, unknown> | null;
   injuries: Record<string, unknown>[];
@@ -64,6 +78,7 @@ export interface ContextPacket {
   today_card: Record<string, unknown> | null;
   today_cards: Record<string, unknown>[];
   program: Record<string, unknown>;
+  nutrition_summary: NutritionSummary | null;
   safety_hints: SafetyHint[];
 }
 
@@ -275,6 +290,156 @@ export async function assembleContextPacket(
     }));
   const safety_hints = computeSafetyHints(severeForHints);
 
+  // Nutrition summary (B-002): read-only additive bridge from meal_history +
+  // nutrition_targets so the coach can reference macros, adherence, and last-meal
+  // timing in coaching turns. Compact projection + compute locally; raw rows never
+  // enter the packet (token-safe).
+  //
+  // Note on `date`: matches the rest of the packet — YYYY-MM-DD treated as UTC day
+  // bounds. Matches production_schema `meal_history.created_at` timestamptz semantics.
+  // 7-day window uses rolling calendar days, not "last 168h", for stable day-aligned
+  // averages that line up with athlete expectation ("my week of eating").
+  const dayStartIso = `${date}T00:00:00.000Z`;
+  const dayEndIso = `${date}T23:59:59.999Z`;
+  const sevenDayStartIso = new Date(Date.parse(dayStartIso) - 6 * 86400000).toISOString();
+
+  // Latest active nutrition targets (matches UserContext.js pattern).
+  const { data: targetsRow } = await supabase
+    .from("nutrition_targets")
+    .select("calorie_target, protein_target, carbs_target, fat_target")
+    .eq("user_id", userId)
+    .order("active_from", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const targets = targetsRow
+    ? {
+        calories: Number(targetsRow.calorie_target ?? 0),
+        protein_g: Number(targetsRow.protein_target ?? 0),
+        carbs_g: Number(targetsRow.carbs_target ?? 0),
+        fat_g: Number(targetsRow.fat_target ?? 0),
+      }
+    : null;
+
+  // Pull 7 days of meals in one query: compact projection (no ingredients/meal_name
+  // for old rows) so even heavy users (5+ meals/day) stay well under a kilobyte of
+  // payload. We DO need meal_name for the LAST meal only — read separately below.
+  const { data: mealsRows } = await supabase
+    .from("meal_history")
+    .select("id, total_calories, total_protein, total_carbs, total_fat, created_at")
+    .eq("user_id", userId)
+    .gte("created_at", sevenDayStartIso)
+    .lte("created_at", dayEndIso);
+
+  // Most recent meal overall (need meal_name for human-readable last_meal).
+  // Tiny query — single row, projected down to 3 fields.
+  const { data: lastMealRow } = await supabase
+    .from("meal_history")
+    .select("meal_name, created_at")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  // Local helpers — null-safe numeric coercion (DB columns are numeric).
+  const n = (v: unknown): number => {
+    const x = Number(v);
+    return Number.isFinite(x) ? x : 0;
+  };
+  const round = (v: number): number => Math.round(v);
+  const pct = (have: number, want: number): number | null => {
+    if (!want || want <= 0) return null;
+    return Math.max(0, Math.min(999, round((have / want) * 100)));
+  };
+
+  // Compute today's totals + count from the 7-day window (date-scoped, not created_at
+  // day-bucket — date is the packet's reference day, kept consistent with the rest
+  // of the packet which treats `date` as the canonical "today").
+  const todayMeals = (mealsRows ?? []).filter((r: Record<string, unknown>) => {
+    const ts = String(r.created_at ?? "");
+    return ts >= dayStartIso && ts <= dayEndIso;
+  });
+  const todayTotals = todayMeals.reduce(
+    (acc: { cal: number; p: number; c: number; f: number }, r: Record<string, unknown>) => ({
+      cal: acc.cal + n(r.total_calories),
+      p: acc.p + n(r.total_protein),
+      c: acc.c + n(r.total_carbs),
+      f: acc.f + n(r.total_fat),
+    }),
+    { cal: 0, p: 0, c: 0, f: 0 },
+  );
+
+  // Weekly averages: 7-day rolling sum ÷ 7 = per-day average. Alignment with calendar
+  // days means a partial first day is still counted in the sum (matches UserContext.js
+  // weekly-average pattern in context/UserContext.js).
+  const weeklySum = (mealsRows ?? []).reduce(
+    (acc: { cal: number; p: number; c: number; f: number }, r: Record<string, unknown>) => ({
+      cal: acc.cal + n(r.total_calories),
+      p: acc.p + n(r.total_protein),
+      c: acc.c + n(r.total_carbs),
+      f: acc.f + n(r.total_fat),
+    }),
+    { cal: 0, p: 0, c: 0, f: 0 },
+  );
+  const weeklyAvg = {
+    calories: weeklySum.cal / 7,
+    protein_g: weeklySum.p / 7,
+    carbs_g: weeklySum.c / 7,
+    fat_g: weeklySum.f / 7,
+  };
+
+  const hasMeals = (mealsRows?.length ?? 0) > 0;
+  const todayPayload = hasMeals
+    ? {
+        calories: round(todayTotals.cal),
+        protein_g: round(todayTotals.p),
+        carbs_g: round(todayTotals.c),
+        fat_g: round(todayTotals.f),
+        meals_logged: todayMeals.length,
+      }
+    : null;
+
+  const adherenceToday = todayPayload && targets
+    ? {
+        calories_pct: pct(todayPayload.calories, targets.calories) ?? 0,
+        protein_pct: pct(todayPayload.protein_g, targets.protein_g) ?? 0,
+        carbs_pct: pct(todayPayload.carbs_g, targets.carbs_g) ?? 0,
+        fat_pct: pct(todayPayload.fat_g, targets.fat_g) ?? 0,
+      }
+    : null;
+
+  const weeklyAdherence = targets
+    ? {
+        calories_pct: pct(weeklyAvg.calories, targets.calories) ?? 0,
+        protein_pct: pct(weeklyAvg.protein_g, targets.protein_g) ?? 0,
+        carbs_pct: pct(weeklyAvg.carbs_g, targets.carbs_g) ?? 0,
+        fat_pct: pct(weeklyAvg.fat_g, targets.fat_g) ?? 0,
+      }
+    : null;
+
+  // last_meal.hours_ago is rounded to 1 decimal so the model gets a sense of "recent"
+  // vs "ages ago" without spurious precision.
+  let lastMealPayload: NutritionSummary["last_meal"] = null;
+  if (lastMealRow?.created_at) {
+    const hoursRaw = (Date.parse(dayEndIso) - Date.parse(String(lastMealRow.created_at))) / 3600000;
+    if (Number.isFinite(hoursRaw) && hoursRaw >= 0) {
+      lastMealPayload = {
+        hours_ago: Math.round(hoursRaw * 10) / 10,
+        name: String(lastMealRow.meal_name ?? "meal"),
+      };
+    }
+  }
+
+  const nutrition_summary: NutritionSummary = {
+    has_targets: targets !== null,
+    has_meals: hasMeals,
+    today: todayPayload,
+    targets,
+    adherence_today: adherenceToday,
+    last_meal: lastMealPayload,
+    weekly_avg_adherence: weeklyAdherence,
+  };
+
   return {
     profile: profile ?? null,
     injuries: injuries ?? [],
@@ -285,6 +450,7 @@ export async function assembleContextPacket(
     today_card,
     today_cards,
     program,
+    nutrition_summary,
     safety_hints,
   };
 }
