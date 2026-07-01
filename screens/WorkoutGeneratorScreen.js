@@ -17,6 +17,10 @@ import { useTheme } from '../context/ThemeContext';
 import { WorkoutGenerationService } from '../services/WorkoutGenerationService';
 import { supabase } from '../supabaseClient';
 import { useUser } from '../context/UserContext';
+// B-003 step 3: pull equipment list from user_profiles.equipment_access (additive —
+// falls back to the legacy hardcoded default when the column is missing or null,
+// so legacy users / pre-migration deploys see zero behavior change).
+import { resolveEquipmentForUser } from '../services/equipmentProfile';
 
 const { width } = Dimensions.get('window');
 
@@ -92,13 +96,21 @@ export default function WorkoutGeneratorScreen({ navigation }) {
 
       let generatedWorkout = null;
 
+      // B-003 step 3: read the athlete's equipment_access from user_profiles and
+      // resolve it into the equipment list workout-gen expects. Falls back to
+      // the legacy hardcoded default ['barbell','dumbbells','bodyweight'] when the
+      // column is missing, null, or unreadable — zero behavior change for legacy
+      // users / pre-migration deploys. See services/equipmentProfile.js + design
+      // doc §6.2 for the lookup table.
+      const equipment = await resolveEquipmentForUser(supabase, user.id);
+
       // Generate workout based on type
       switch (workoutType.id) {
         case 'full_body':
           generatedWorkout = await WorkoutGenerationService.generateFullBodyWorkout(
             user.id,
             'intermediate', // Default difficulty
-            ['barbell', 'dumbbells', 'bodyweight'] // Default equipment
+            equipment
           );
           break;
 
@@ -106,7 +118,7 @@ export default function WorkoutGeneratorScreen({ navigation }) {
           generatedWorkout = await WorkoutGenerationService.generateUpperBodyWorkout(
             user.id,
             'intermediate', // Default difficulty
-            ['barbell', 'dumbbells', 'bodyweight'] // Default equipment
+            equipment
           );
           break;
 
@@ -114,7 +126,7 @@ export default function WorkoutGeneratorScreen({ navigation }) {
           generatedWorkout = await WorkoutGenerationService.generateLowerBodyWorkout(
             user.id,
             'intermediate', // Default difficulty
-            ['barbell', 'dumbbells', 'bodyweight'], // Default equipment
+            equipment,
             false, // allowPower
             false  // includeFinisher
           );
