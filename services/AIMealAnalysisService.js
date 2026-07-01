@@ -43,11 +43,12 @@ export class AIMealAnalysisService {
         9. **LIQUID / BEVERAGE ESTIMATION:** A standard drinking glass ≈ 240ml, a large glass ≈ 350ml, a coffee mug ≈ 300ml. For milk/juice in a glass: fill height × glass diameter² × 0.78 ≈ ml.
         10. **FORMATTING:** Use **Title Case** for all food names. Include preparation method if visible (Grilled Chicken Breast, not just Chicken Breast).
         11. **UNFAMILIAR CUISINES:** For dishes outside Western/Brazilian norms (Asian, Latin American, African, Middle Eastern, South Asian presentations), anchor on DENSITY (rule 7) + the closest visual reference (rule 6) + the structural pattern (rules 3-4 bowl/mixed-plate). Name what you SEE — do not translate ingredients into Western equivalents (rice stays "Rice", not "Grain"; tortillas stay "Corn Tortillas", not "Flatbread"). Never invent a cuisine you're unsure of.
+        12. **EXAMPLES ARE ILLUSTRATIVE, NOT TEMPLATES:** The portion values in the EXAMPLES below are illustrative — they demonstrate SHAPE and STRUCTURE, not exact targets. Always re-estimate from the actual image/text using rules 1-11, never anchor on a specific gram number from an example (e.g., the model must NOT learn "donburi rice is always 180g" or "salmon is always 140g" — those values reflect one photo or one phrasing, not a universal truth).
 
         EXAMPLES (VISION + TEXT MODE):
 
         EXAMPLE 1:
-        Input: A photo of a acai bowl topped with banana slices, granola, and coconut flakes. User text: "Acai bowl with banana and granola"
+        Input: A photo of an acai bowl topped with banana slices, granola, and coconut flakes. User text: "Acai bowl with banana and granola"
         Good Output:
         {"success": true, "mealName": "Acai Bowl with Banana and Granola", "ingredients": [
           {"name": "Acai Blend Base", "portionGrams": 160, "confidence": 0.88},
@@ -121,6 +122,7 @@ export class AIMealAnalysisService {
         5. **FORMATTING:** Use **Title Case** for all food names. Include preparation method where standard (Grilled Salmon, not just Salmon).
         6. **MEAL COMPOSITIONS:** When a meal lists multiple foods (e.g., "chicken rice and broccoli"), treat each as a separate ingredient with its own portion estimate. Do NOT bundle them.
         7. **NON-ANCHORED FOODS:** For foods NOT on the anchor list above (tofu, tempeh, regional grains, unfamiliar vegetables, ethnic dishes), extrapolate using DENSITY (oils/nut butters/cheese = high → small portions; vegetables/broths = low → visually larger portions; meats/eggs/tofu = medium) and the closest category serving size. When in doubt, default to the SAME anchor pattern as the closest listed food (e.g., tofu → treat like chicken breast; chickpea/lentil curry → treat like a legume + sauce). Do NOT skip the food or refuse to estimate.
+        8. **EXAMPLES ARE ILLUSTRATIVE, NOT TEMPLATES:** The portion values in the EXAMPLES below are illustrative — they demonstrate SHAPE and STRUCTURE, not exact targets. Always re-estimate from the actual user description and the anchor/adjective tables (rules 1-2), never anchor on a specific gram number from an example (e.g., the model must NOT learn "salmon is always 140g" or "bagel is always 70g" — those values reflect one phrasing, not a universal truth).
 
         EXAMPLES (TEXT ONLY MODE):
 
