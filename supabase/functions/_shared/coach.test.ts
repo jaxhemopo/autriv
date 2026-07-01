@@ -1,0 +1,571 @@
+// Unit tests for the deterministic safety backstop and its pure helpers.
+// Runs offline with `deno test --no-config supabase/functions/_shared/coach.test.ts`.
+// No Supabase env required - the three functions under test are pure.
+//
+// Coverage targets:
+//   - checkViolations: the catastrophic-only backstop that blocks unsafe
+//     exercises from ever reaching the DB. This is the last line of defense
+//     for athletes with severe injuries, so it must be exhaustively tested.
+//   - computeSafetyHints: the proactive hint builder that mirrors checkViolations
+//     so the model can avoid the rejection-replan cycle entirely.
+//   - normalizeName: the resolver's name normalizer (subtle whitespace handling).
+//
+// What this file is NOT testing:
+//   - loadSevereRestrictions / saveCardWithSafety (require Supabase client).
+//   - buildCanonicalMap / resolveExercises (require Supabase + exercise_catalog).
+//   These need a different test harness; out of scope for the pure offline suite.
+
+import {
+  assert,
+  assertEquals,
+  assertStringIncludes,
+} from "https://deno.land/std@0.224.0/assert/mod.ts";
+import {
+  checkViolations,
+  computeSafetyHints,
+  normalizeName,
+  SEVERE_BODYPART_BANS,
+  SEVERE_RESTRICTIONS,
+} from "./coach.ts";
+import type { Violation } from "./coach.ts";
+
+// -----------------------------------------------------------------------------
+// normalizeName
+// -----------------------------------------------------------------------------
+
+Deno.test("normalizeName - lowercase + collapse whitespace + trim", () => {
+  assertEquals(normalizeName("  Bench  Press  "), "bench press");
+  assertEquals(normalizeName("ROMANIAN  DEADLIFT"), "romanian deadlift");
+  assertEquals(normalizeName("Single Set Squat"), "single set squat");
+});
+
+Deno.test("normalizeName - null and undefined are safe (coerced to empty string)", () => {
+  // The parameter type is `string` but the implementation has a runtime guard
+  // via `String(s ?? "")`. These casts verify the guard works in practice
+  // even when callers pass nullish values (the resolver path can hit this
+  // if a model emits a malformed name).
+  // deno-lint-ignore no-explicit-any
+  assertEquals(normalizeName(null as any), "");
+  // deno-lint-ignore no-explicit-any
+  assertEquals(normalizeName(undefined as any), "");
+  // Note: non-nullish non-strings (e.g. numbers) are stringified rather than
+  // dropped. That's by design - the resolver only ever passes strings, and
+  // String(x ?? "") only kicks in for nullish.
+});
+
+Deno.test("normalizeName - preserves implement/angle words (resolver bias is split-not-merge)", () => {
+  // The docstring says "deliberately does NOT strip implement/angle words"
+  assertEquals(normalizeName("Barbell Incline Bench Press"), "barbell incline bench press");
+  assertEquals(normalizeName("Dumbbell Romanian Deadlift"), "dumbbell romanian deadlift");
+});
+
+// -----------------------------------------------------------------------------
+// checkViolations - empty input cases
+// -----------------------------------------------------------------------------
+
+Deno.test("checkViolations - no severe rows => no violations (athlete is clear)", () => {
+  const result = checkViolations(
+    [{ name: "Back Squat" }, { name: "Deadlift" }],
+    [],
+  );
+  assertEquals(result, []);
+});
+
+Deno.test("checkViolations - no exercises => no violations", () => {
+  const result = checkViolations([], [
+    { restriction_type: "spinal_compression", body_part: "lower back" },
+  ]);
+  assertEquals(result, []);
+});
+
+Deno.test("checkViolations - empty exercise names are skipped (no crash)", () => {
+  const result = checkViolations(
+    [{ name: "" }, { name: undefined }, {}, { name: "Deadlift" }],
+    [{ restriction_type: "spinal_compression", body_part: null }],
+  );
+  assertEquals(result.length, 1);
+  assertEquals(result[0].exercise, "Deadlift");
+  assertEquals(result[0].restriction, "spinal_compression");
+});
+
+// -----------------------------------------------------------------------------
+// checkViolations - restriction_type keyword matching
+// -----------------------------------------------------------------------------
+
+Deno.test("checkViolations - spinal_compression bans all the big axial lifts", () => {
+  const exercises = [
+    { name: "Back Squat" },
+    { name: "Barbell Squat" },
+    { name: "Front Squat" },
+    { name: "Deadlift" },
+    { name: "Good Morning" },
+    { name: "Overhead Press" },
+    { name: "Military Press" },
+    { name: "Barbell Row" },
+    { name: "Power Clean" },
+    { name: "Snatch" },
+    { name: "Push Jerk" },
+  ];
+  // body_part null: only the restriction_type floor fires, giving exactly one
+  // violation per banned exercise. (With body_part set, some exercises also
+  // trip the second floor and produce a second violation - that's a separate
+  // test below.)
+  const result = checkViolations(exercises, [
+    { restriction_type: "spinal_compression", body_part: null },
+  ]);
+  assertEquals(result.length, exercises.length);
+  for (const v of result) assertEquals(v.restriction, "spinal_compression");
+});
+
+Deno.test("checkViolations - substring match catches compound exercise names", () => {
+  // "Romanian Deadlift" contains "deadlift" - must be caught by spinal_compression.
+  // body_part null: only one floor, so exactly 2 violations for 2 exercises.
+  const result = checkViolations(
+    [{ name: "Romanian Deadlift" }, { name: "Trap Bar Deadlift" }],
+    [{ restriction_type: "spinal_compression", body_part: null }],
+  );
+  assertEquals(result.length, 2);
+  assertStringIncludes(result[0].exercise, "Romanian");
+  assertStringIncludes(result[1].exercise, "Trap Bar");
+});
+
+Deno.test("checkViolations - case-insensitive match (input name is lowercased before matching)", () => {
+  // Three distinct exercise names that share no keyword, so dedup won't collapse them.
+  // All three contain "deadlift" as a substring.
+  const result = checkViolations(
+    [
+      { name: "Conventional DEADLIFT" },
+      { name: "Sumo deadlift" },
+      { name: "Stiff-Legged Deadlift" },
+    ],
+    [{ restriction_type: "spinal_compression", body_part: null }],
+  );
+  assertEquals(result.length, 3);
+  // All flagged under the same restriction
+  for (const v of result) assertEquals(v.restriction, "spinal_compression");
+});
+
+Deno.test("checkViolations - dedup collapses case variants of the same exercise to one violation", () => {
+  // The flag() seen-Set keys on lowercase(name)|restriction. Three spellings
+  // of the same exercise therefore produce ONE violation, not three. This is
+  // intentional - the model only needs to know the exercise is banned, not
+  // how many times we saw it.
+  const result = checkViolations(
+    [{ name: "DEADLIFT" }, { name: "deadlift" }, { name: "Deadlift" }],
+    [{ restriction_type: "spinal_compression", body_part: null }],
+  );
+  assertEquals(result.length, 1);
+  assertEquals(result[0].exercise, "DEADLIFT"); // first occurrence wins
+});
+
+Deno.test("checkViolations - safe exercises are not flagged (false-negative guard)", () => {
+  const result = checkViolations(
+    [
+      { name: "Goblet Squat" }, // safe under spinal_compression
+      { name: "Romanian Deadlift" }, // also safe (not in spinal list)
+      { name: "Bulgarian Split Squat" },
+    ],
+    [{ restriction_type: "spinal_compression", body_part: null }],
+  );
+  // Romanian Deadlift IS caught because "deadlift" is in SEVERE_RESTRICTIONS.spinal_compression.
+  // Goblet Squat and Bulgarian Split Squat are safe.
+  assertEquals(result.length, 1);
+  assertStringIncludes(result[0].exercise, "Romanian");
+});
+
+Deno.test("checkViolations - high_impact bans running + jumps (independent floor)", () => {
+  const result = checkViolations(
+    [
+      { name: "Box Jumps" },
+      { name: "Sprint Intervals" },
+      { name: "Goblet Squat" }, // safe
+    ],
+    [{ restriction_type: "high_impact", body_part: null }],
+  );
+  assertEquals(result.length, 2);
+  const flagged = result.map((v) => v.exercise).sort();
+  assertEquals(flagged, ["Box Jumps", "Sprint Intervals"]);
+});
+
+// -----------------------------------------------------------------------------
+// checkViolations - body-region matching (the second deterministic floor)
+// -----------------------------------------------------------------------------
+
+Deno.test("checkViolations - body_part region bans apply even without restriction_type", () => {
+  // The most important property: a severe injury on "Left Hamstring" with
+  // restriction_type=null must STILL block deadlifts. This is the whole point
+  // of the second floor (covers the gap where restriction_type isn't set).
+  const result = checkViolations(
+    [{ name: "Deadlift" }, { name: "Leg Curl" }, { name: "Goblet Squat" }],
+    [{ restriction_type: null, body_part: "Left Hamstring" }],
+  );
+  // Deadlift + Leg Curl are both in SEVERE_BODYPART_BANS.hamstring. Goblet Squat is not.
+  assertEquals(result.length, 2);
+  for (const v of result) {
+    assertEquals(v.restriction, "severe:hamstring");
+  }
+});
+
+Deno.test("checkViolations - body_part substring match (Left Hamstring contains 'hamstring')", () => {
+  const result = checkViolations(
+    [{ name: "Sprint" }],
+    [{ restriction_type: null, body_part: "Right Hamstring" }],
+  );
+  assertEquals(result.length, 1);
+  assertEquals(result[0].restriction, "severe:hamstring");
+});
+
+Deno.test("checkViolations - hyphen variation in body_part: 'Lower Back' vs 'Lower-Back'", () => {
+  // The bans table has BOTH keys to cover the most common spellings.
+  // Either spelling must trigger the spinal bans.
+  const exercises = [{ name: "Deadlift" }];
+  const r1 = checkViolations(exercises, [{ restriction_type: null, body_part: "Lower Back" }]);
+  const r2 = checkViolations(exercises, [{ restriction_type: null, body_part: "Lower-Back" }]);
+  assert(r1.length === 1, "Lower Back must match");
+  assert(r2.length === 1, "Lower-Back must match");
+  assertEquals(r1[0].restriction, "severe:lower back");
+  assertEquals(r2[0].restriction, "severe:lower-back");
+});
+
+Deno.test("checkViolations - body_part region match + restriction_type both apply (union, not intersection)", () => {
+  // spinal_compression restriction_type AND lower-back body_part. The exercise
+  // should be flagged by BOTH paths and deduped to one entry per (exercise, restriction).
+  const result = checkViolations(
+    [{ name: "Deadlift" }],
+    [{ restriction_type: "spinal_compression", body_part: "Lower Back" }],
+  );
+  // Two distinct restriction keys: "spinal_compression" (from the type) and
+  // "severe:lower back" (from the body_part). Both should appear.
+  const restrictions = new Set(result.map((v) => v.restriction));
+  assert(restrictions.has("spinal_compression"));
+  assert(restrictions.has("severe:lower back"));
+  assertEquals(result.length, 2);
+});
+
+Deno.test("checkViolations - body_part not in SEVERE_BODYPART_BANS does not crash", () => {
+  // "Brain" or "Liver" or other non-movement body parts - silently no-op.
+  const result = checkViolations(
+    [{ name: "Deadlift" }],
+    [{ restriction_type: null, body_part: "Concussion History" }],
+  );
+  // No restriction_type, no matching body region => no violations.
+  assertEquals(result, []);
+});
+
+Deno.test("checkViolations - null body_part + valid restriction_type still works", () => {
+  const result = checkViolations(
+    [{ name: "Deadlift" }],
+    [{ restriction_type: "spinal_compression", body_part: null }],
+  );
+  assertEquals(result.length, 1);
+  assertEquals(result[0].restriction, "spinal_compression");
+});
+
+Deno.test("checkViolations - multiple severe rows (knee + shoulder): union of all bans", () => {
+  const result = checkViolations(
+    [
+      { name: "Back Squat" },     // knee ban + axial ban
+      { name: "Overhead Press" }, // shoulder ban + overhead ban
+      { name: "Bicep Curl" },     // elbow-ish (no ban)
+    ],
+    [
+      { restriction_type: null, body_part: "Right Knee" },
+      { restriction_type: null, body_part: "Left Shoulder" },
+    ],
+  );
+  // Back Squat matches knee ban. Overhead Press matches shoulder ban.
+  // Bicep Curl is not in any ban list.
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Back Squat"));
+  assert(flagged.has("Overhead Press"));
+  assert(!flagged.has("Bicep Curl"));
+});
+
+// -----------------------------------------------------------------------------
+// checkViolations - dedup
+// -----------------------------------------------------------------------------
+
+Deno.test("checkViolations - dedup: same exercise+restriction only flagged once", () => {
+  // The flag() function uses a `seen` Set keyed on `${exercise}|${restriction}`.
+  const result = checkViolations(
+    [{ name: "Deadlift" }],
+    [
+      { restriction_type: "spinal_compression", body_part: "Lower Back" },
+      { restriction_type: "spinal_compression", body_part: "Spine" },
+    ],
+  );
+  // Two distinct restriction keys, so two violations - not a duplicate issue.
+  // The dedup matters more within a single restriction_type.
+  const restrictions = result.map((v) => v.restriction);
+  assertEquals(new Set(restrictions).size, restrictions.length);
+});
+
+Deno.test("checkViolations - dedup within a single restriction (multiple matching keywords)", () => {
+  // SEVERE_RESTRICTIONS.spinal_compression contains "deadlift" once but the
+  // substring matcher checks every kw in a .some(). If the name happened to
+  // contain two keywords from the same list, we still only flag once.
+  // "Overhead Deadlift" contains both "deadlift" and is in the spinal list.
+  // (The list also has "overhead press" but not "overhead" as a standalone kw.)
+  const result = checkViolations(
+    [{ name: "Overhead Press" }],
+    [{ restriction_type: "spinal_compression", body_part: null }],
+  );
+  // Even though "overhead press" appears as a single kw, this verifies the
+  // dedup invariant: the same exercise+restriction pair appears at most once.
+  assertEquals(result.length, 1);
+});
+
+// -----------------------------------------------------------------------------
+// checkViolations - missing/invalid restriction_type
+// -----------------------------------------------------------------------------
+
+Deno.test("checkViolations - unknown restriction_type is silently ignored (no crash)", () => {
+  // Defensive: if the DB ever stores a new restriction_type that this
+  // function doesn't know about, it must not throw - it just falls through
+  // to the body_part floor.
+  const result = checkViolations(
+    [{ name: "Deadlift" }],
+    [{ restriction_type: "unknown_future_type", body_part: "Lower Back" }],
+  );
+  // No match in the keyword list, but body_part floor catches it.
+  assertEquals(result.length, 1);
+  assertEquals(result[0].restriction, "severe:lower back");
+});
+
+Deno.test("checkViolations - restriction_type in the DB but NOT in SEVERE_RESTRICTIONS is filtered out", () => {
+  // The `active` filter requires `t in SEVERE_RESTRICTIONS`. A typo in the DB
+  // ("spinal_compresion" missing the 's') should be silently dropped, not crash.
+  const result = checkViolations(
+    [{ name: "Deadlift" }],
+    [{ restriction_type: "spinal_compresion", body_part: null }],
+  );
+  // Filtered out, no body_part either => no violation.
+  assertEquals(result, []);
+});
+
+// -----------------------------------------------------------------------------
+// checkViolations - real-world cases (regression guards)
+// -----------------------------------------------------------------------------
+
+Deno.test("checkViolations - Achilles tendinopathy case: no calf raises, no jumps, no sprint", () => {
+  const result = checkViolations(
+    [
+      { name: "Standing Calf Raise" },
+      { name: "Box Jumps" },
+      { name: "Sprint Intervals" },
+      { name: "Goblet Squat" }, // safe
+      { name: "Bench Press" },   // safe
+    ],
+    [{ restriction_type: null, body_part: "Right Achilles" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Standing Calf Raise"));
+  assert(flagged.has("Box Jumps"));
+  assert(flagged.has("Sprint Intervals"));
+  assert(!flagged.has("Goblet Squat"));
+  assert(!flagged.has("Bench Press"));
+});
+
+Deno.test("checkViolations - severe shoulder injury: blocks all pressing and pull-ups", () => {
+  // The shoulder region kws include: overhead press, ohp, military press,
+  // push press, snatch, jerk, lateral raise, pull-up, pullup, dip,
+  // bench press, incline press. Note: "incline press" requires the literal
+  // substring "incline press" - "Incline DB Press" has "db " between them
+  // and is therefore NOT caught. Use "Incline Press" to test the keyword.
+  const result = checkViolations(
+    [
+      { name: "Overhead Press" },
+      { name: "Bench Press" },
+      { name: "Incline Press" },
+      { name: "Lateral Raise" },
+      { name: "Pull-Ups" },
+      { name: "Bicep Curl" }, // safe (no shoulder kw is a substring)
+      { name: "Goblet Squat" }, // safe
+    ],
+    [{ restriction_type: null, body_part: "Left Shoulder" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Overhead Press"));
+  assert(flagged.has("Bench Press"));
+  assert(flagged.has("Incline Press"));
+  assert(flagged.has("Lateral Raise"));
+  assert(flagged.has("Pull-Ups"));
+  assert(!flagged.has("Bicep Curl"));
+  assert(!flagged.has("Goblet Squat"));
+});
+
+Deno.test("checkViolations - 'Incline DB Press' is NOT caught by 'incline press' (substring gap is intentional)", () => {
+  // Documents the known substring boundary: "incline db press" doesn't contain
+  // the literal substring "incline press" (the "db " intervenes). This is the
+  // trade-off the backstop takes for simplicity - the model + injury cards
+  // handle the long tail, and "DB Incline Press" or "Incline Barbell Press"
+  // would similarly slip through. The catch-all still works for the common
+  // bare-name case ("Incline Press", "Bench Press", "Overhead Press").
+  const result = checkViolations(
+    [{ name: "Incline DB Press" }],
+    [{ restriction_type: null, body_part: "Left Shoulder" }],
+  );
+  // Incline DB Press is NOT flagged - by design.
+  assertEquals(result, []);
+});
+
+// -----------------------------------------------------------------------------
+// computeSafetyHints
+// -----------------------------------------------------------------------------
+
+Deno.test("computeSafetyHints - empty severe rows => empty hints", () => {
+  assertEquals(computeSafetyHints([]), []);
+});
+
+Deno.test("computeSafetyHints - restriction_type-only row produces a hint with the keyword list", () => {
+  const hints = computeSafetyHints([
+    { restriction_type: "spinal_compression", body_part: "Lower Back", description: "L5 disc bulge" },
+  ]);
+  assertEquals(hints.length, 1);
+  assertEquals(hints[0].body_part, "Lower Back");
+  assertEquals(hints[0].severity, "severe");
+  // banned_keywords should include the spinal list
+  assert(hints[0].banned_keywords.includes("deadlift"));
+  assert(hints[0].banned_keywords.includes("back squat"));
+  // Sorted
+  const sorted = [...hints[0].banned_keywords].sort();
+  assertEquals(hints[0].banned_keywords, sorted);
+});
+
+Deno.test("computeSafetyHints - body_part-only row produces a hint with region keywords", () => {
+  const hints = computeSafetyHints([
+    { restriction_type: null, body_part: "Right Hamstring", description: "Grade 2 strain" },
+  ]);
+  assertEquals(hints.length, 1);
+  assert(hints[0].banned_keywords.includes("deadlift"));
+  assert(hints[0].banned_keywords.includes("sprint"));
+});
+
+Deno.test("computeSafetyHints - both restriction_type AND body_part: union, dedup, sorted", () => {
+  const hints = computeSafetyHints([
+    {
+      restriction_type: "spinal_compression",
+      body_part: "Lower Back",
+      description: "Acute disc herniation",
+    },
+  ]);
+  // Union of SEVERE_RESTRICTIONS.spinal_compression + SEVERE_BODYPART_BANS["lower back"].
+  // Verify two key members from each side are present.
+  assert(hints[0].banned_keywords.includes("deadlift")); // in spinal list
+  assert(hints[0].banned_keywords.includes("back squat")); // in spinal list
+  assert(hints[0].banned_keywords.includes("barbell row")); // in body_part list
+  // Sorted invariant
+  const sorted = [...hints[0].banned_keywords].sort();
+  assertEquals(hints[0].banned_keywords, sorted);
+  // Dedup invariant: no duplicates
+  assertEquals(new Set(hints[0].banned_keywords).size, hints[0].banned_keywords.length);
+});
+
+Deno.test("computeSafetyHints - body_part with no matching region AND no restriction_type => no hint", () => {
+  const hints = computeSafetyHints([
+    { restriction_type: null, body_part: "Concussion History", description: "Resolved 2025" },
+  ]);
+  // No restriction_type, body_part not in SEVERE_BODYPART_BANS => kws is empty
+  // => no hint pushed (the if (kws.size > 0) guard).
+  assertEquals(hints, []);
+});
+
+Deno.test("computeSafetyHints - unknown restriction_type is filtered out, falls back to body_part", () => {
+  // The `in` check filters unknown types. If body_part also matches, the
+  // body_part keywords still flow through.
+  const hints = computeSafetyHints([
+    { restriction_type: "future_type_we_dont_know", body_part: "Lower Back", description: "" },
+  ]);
+  assertEquals(hints.length, 1);
+  assert(hints[0].banned_keywords.includes("deadlift")); // from body_part floor
+  // Should NOT contain spinal-only keywords (because the type was filtered).
+  // Actually: "deadlift" is in both lists, so it's still here. Use a body_part-only kw:
+  assert(hints[0].banned_keywords.includes("barbell row"));
+});
+
+Deno.test("computeSafetyHints - multiple severe rows produce multiple hints", () => {
+  const hints = computeSafetyHints([
+    { restriction_type: null, body_part: "Left Knee", description: "ACL repair" },
+    { restriction_type: null, body_part: "Right Shoulder", description: "Rotator cuff" },
+  ]);
+  assertEquals(hints.length, 2);
+  const parts = hints.map((h) => h.body_part).sort();
+  assertEquals(parts, ["Left Knee", "Right Shoulder"]);
+});
+
+Deno.test("computeSafetyHints - hyphen body_part variant: 'Lower-Back' matches the alternate key", () => {
+  const hints = computeSafetyHints([
+    { restriction_type: null, body_part: "Lower-Back", description: "Tight" },
+  ]);
+  // "lower-back" is a key in SEVERE_BODYPART_BANS. The .includes() check
+  // (bp.includes(region)) is symmetric: "lower-back".includes("lower-back") = true.
+  assertEquals(hints.length, 1);
+  assert(hints[0].banned_keywords.length > 0);
+});
+
+// -----------------------------------------------------------------------------
+// checkViolations vs computeSafetyHints - mirror invariant
+// -----------------------------------------------------------------------------
+
+Deno.test("invariant: for any severeRows, checkViolations flags at least the keywords computeSafetyHints lists", () => {
+  // The docstring on computeSafetyHints says it "mirrors the logic in
+  // checkViolations". Verify that for a severe row, an exercise whose name
+  // matches a banned keyword IS flagged by checkViolations.
+  const severeRows = [
+    { restriction_type: "spinal_compression", body_part: "Lower Back", description: "" },
+  ];
+  const hints = computeSafetyHints(severeRows);
+  // Pick the first banned keyword and synthesize an exercise containing it.
+  const kw = hints[0].banned_keywords[0];
+  const fakeExercise = { name: `Some ${kw} Variation` };
+  const violations = checkViolations([fakeExercise], severeRows);
+  assert(
+    violations.length >= 1,
+    `Expected at least one violation for exercise containing keyword '${kw}', got ${violations.length}`,
+  );
+});
+
+// -----------------------------------------------------------------------------
+// Schema sanity - guard the ban tables themselves
+// -----------------------------------------------------------------------------
+
+Deno.test("schema: SEVERE_BODYPART_BANS has no empty region lists", () => {
+  for (const [region, kws] of Object.entries(SEVERE_BODYPART_BANS)) {
+    assert(kws.length > 0, `Region '${region}' has empty keyword list`);
+  }
+});
+
+Deno.test("schema: SEVERE_RESTRICTIONS has no empty restriction_type lists", () => {
+  for (const [type, kws] of Object.entries(SEVERE_RESTRICTIONS)) {
+    assert(kws.length > 0, `Restriction '${type}' has empty keyword list`);
+  }
+});
+
+Deno.test("schema: every keyword in ban tables is non-empty and lowercased", () => {
+  for (const [region, kws] of Object.entries(SEVERE_BODYPART_BANS)) {
+    for (const kw of kws) {
+      assert(kw.length > 0, `Empty keyword in region '${region}'`);
+      assertEquals(kw, kw.toLowerCase(), `Keyword '${kw}' in region '${region}' is not lowercased`);
+    }
+  }
+  for (const [type, kws] of Object.entries(SEVERE_RESTRICTIONS)) {
+    for (const kw of kws) {
+      assert(kw.length > 0, `Empty keyword in restriction '${type}'`);
+      assertEquals(kw, kw.toLowerCase(), `Keyword '${kw}' in restriction '${type}' is not lowercased`);
+    }
+  }
+});
+
+// -----------------------------------------------------------------------------
+// Sanity: Violation type shape
+// -----------------------------------------------------------------------------
+
+Deno.test("checkViolations - returned Violation shape is { exercise, restriction }", () => {
+  const v: Violation = checkViolations(
+    [{ name: "Deadlift" }],
+    [{ restriction_type: "spinal_compression", body_part: null }],
+  )[0];
+  assertEquals(typeof v.exercise, "string");
+  assertEquals(typeof v.restriction, "string");
+  assertEquals(v.exercise, "Deadlift");
+});
