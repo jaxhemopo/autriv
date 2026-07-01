@@ -280,15 +280,32 @@ Deno.test("safety.checkViolations - 'Incline Barbell Press' IS caught by 'barbel
   assertEquals(result[0].exercise, "Incline Barbell Press");
 });
 
-Deno.test("safety.checkViolations - 'Landmine Press' is NOT caught (substring gap remains)", () => {
-  // Remaining substring boundary: "landmine press" doesn't contain any banned
-  // shoulder keyword. The catastrophic-only backstop is intentionally a simple
-  // substring matcher; this is the canary exercise documenting the trade-off.
-  // A future cycle could either add "landmine press" to the shoulder list or
-  // pivot to a token-based matcher (deferred - see M-007).
+Deno.test("safety.checkViolations - 'Landmine Press' IS caught by 'landmine press' keyword (M-007 part 3)", () => {
+  // M-007 part 3 mitigation: cycle 21 closed the substring gap that cycle 17/18
+  // documented as remaining. "landmine press" is now a banned shoulder keyword,
+  // so any landmine press variation where "landmine" is immediately followed by
+  // "press" (Landmine Press, Single-Arm Landmine Press, Half-Kneeling Landmine
+  // Press, Standing Landmine Press, etc.) is caught at the backstop. Note the
+  // scoping: bare "landmine" is intentionally NOT a shoulder keyword — Landmine
+  // Row / Landmine Twist are not shoulder-loading. The rib region already bans
+  // bare "landmine" (it IS rib-loading regardless of variation).
   const severe = [{ restriction_type: null, body_part: "Right Shoulder" }];
-  const result = checkViolations([{ name: "Landmine Press" }], severe);
-  assertEquals(result, []);
+  const result = checkViolations(
+    [
+      { name: "Landmine Press" },
+      { name: "Single-Arm Landmine Press" },
+      { name: "Half-Kneeling Landmine Press" },
+      { name: "Standing Landmine Press" },
+    ],
+    severe,
+  );
+  assertEquals(result.length, 4);
+  assert(result.every((v) => v.restriction === "severe:shoulder"));
+
+  // Negative control: Landmine Row is NOT shoulder-loading (it's lat-dominant)
+  // and should still pass even with a severe shoulder injury.
+  const rowResult = checkViolations([{ name: "Landmine Row" }], severe);
+  assertEquals(rowResult, []);
 });
 
 // -----------------------------------------------------------------------------

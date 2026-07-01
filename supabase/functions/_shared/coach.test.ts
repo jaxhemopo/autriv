@@ -426,17 +426,28 @@ Deno.test("checkViolations - 'Incline Barbell Press' IS caught by 'barbell press
   assertEquals(result[0].exercise, "Incline Barbell Press");
 });
 
-Deno.test("checkViolations - 'Landmine Press' is NOT caught (substring gap remains)", () => {
-  // Remaining substring boundary: "landmine press" doesn't contain any banned
-  // shoulder keyword. The catastrophic-only backstop is intentionally a simple
-  // substring matcher; this is the canary exercise documenting the trade-off.
-  // A future cycle could either add "landmine press" to the shoulder list or
-  // pivot to a token-based matcher (deferred - see M-007).
+Deno.test("checkViolations - 'Landmine Press' IS caught by 'landmine press' keyword (M-007 part 3)", () => {
+  // M-007 part 3 mitigation: cycle 21 closed the substring gap that cycle 17/18
+  // documented as remaining. "landmine press" is now a banned shoulder keyword,
+  // mirroring safety.test.ts's parallel test (dual-source drift guard per M-016).
+  // Landmine Row stays unblocked (not shoulder-loading).
   const result = checkViolations(
-    [{ name: "Landmine Press" }],
+    [
+      { name: "Landmine Press" },
+      { name: "Single-Arm Landmine Press" },
+      { name: "Half-Kneeling Landmine Press" },
+      { name: "Standing Landmine Press" },
+    ],
     [{ restriction_type: null, body_part: "Left Shoulder" }],
   );
-  assertEquals(result, []);
+  assertEquals(result.length, 4);
+  assert(result.every((v) => v.restriction === "severe:shoulder"));
+
+  const rowResult = checkViolations(
+    [{ name: "Landmine Row" }],
+    [{ restriction_type: null, body_part: "Left Shoulder" }],
+  );
+  assertEquals(rowResult, []);
 });
 
 // -----------------------------------------------------------------------------
