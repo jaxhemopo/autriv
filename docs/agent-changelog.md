@@ -4,6 +4,23 @@ Newest first. Each entry is a change to the agent's **prompt, action protocol, o
 the reasoning. Read this first (then `agent-brief.md` for the full current source) to see deltas
 without re-reading everything. Hand-maintained as we iterate.
 
+## 2026-07-02
+
+- **`feat/memory-map` cycle 1 — T1: `foldLoggedIntoState` pure helper** (feat/memory-map branch).
+  - New `_shared/exercise_state.ts` + `_shared/exercise_state.test.ts` (46 tests, all green).
+    Mirrors `cost.ts`/`safety.ts` pattern: zero external imports, fully pure, exhaustive
+    shape-coverage test suite running under `deno test --no-config`.
+  - `foldLoggedIntoState(prev, logged, name, date) → ExerciseState`: three branches — bootstrap
+    from null, same-day idempotent refresh (sessions_count unchanged, display_name/last_logged
+    updated), new-day shift (last→prev, sessions_count++, best updated if heavier). Handles:
+    null/garbage `logged`, array-of-sets (heaviest set wins, not first/last), string weights
+    ("18kg" → 18), missing/garbage best (adopts new), invalid date (no shift). Same-day
+    idempotence enforced at `prev.last_seen_date === date && prev.sessions_count > 0` so a
+    bootstrap-with-garbage (count=0, date set) on the same real day correctly bumps to 1.
+  - Exports: `foldLoggedIntoState`, `summaryFromLogged`, `weightOf`, `isValidDate`,
+    `annotateWithDate`, `compareExerciseState`, `ExerciseState` type.
+  - Skipped: T2–T8 (not reached this cycle).
+
 ## 2026-06-22
 
 - **`coach-chat` v9 — runway + severity routing** (from Gemini round 2).
