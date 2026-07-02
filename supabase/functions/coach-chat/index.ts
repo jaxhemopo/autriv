@@ -26,6 +26,27 @@ const DEEPSEEK_MODEL = "deepseek-chat";
 
 interface ChatMsg { role: "user" | "assistant"; content: string; }
 
+// COACHING_RULES (cycle 32): appended to every decide() call as final-position
+// emphasis rules. The body of buildSystemPrompt already covers set_goal +
+// log_readiness in multiple places (ACTION SEQUENCING & SAFETY TRIAGE,
+// GOAL-SETTING GUARDRAILS, ACTION COMPLETENESS RULE), but production traces
+// show the model still occasionally drops these logging actions when focused
+// on a safety intervention or card adaptation. Placing an emphatic restatement
+// at the very end of the system prompt — after ATHLETE CONTEXT — leverages
+// recency bias and re-anchors the logging rule at the decision point. The two
+// rules cover (a) set_goal: log the goal AS STATED even if you push back on
+// timing/intensity/safety — capturing the goal is separate from implementing
+// it; (b) log_readiness: log the readiness state even when the primary action
+// is a safety push or card adapt. SAFETY/MEDICAL RED FLAG rules still take
+// precedence — this does NOT override an escalation, it only ensures
+// longitudinal data capture co-occurs with the coach's reply.
+const COACHING_RULES = `
+
+COACHING RULES — FINAL POSITION EMPHASIS (do not skip logging actions):
+1. GOAL LOGGING: If the user states ANY goal, target, or objective ("I want to...", "I need to pass...", "my target is..."), you MUST include a set_goal action — even if the timeline is unrealistic, unsafe, or you are pushing back. Record the goal as stated and address concerns in your reply text. NEVER omit set_goal because you disagree with the timeline. (Safety/medical red-flag rules still take precedence — see MEDICAL RED FLAGS above.)
+2. READINESS LOGGING: If the user describes their physical or mental state (sleep quality, energy, pain, fatigue, stress, mood, soreness, stiffness), you MUST include a log_readiness action — even when your primary focus is a safety intervention or card adaptation. Use the note field to capture clinical detail.
+These logging actions capture critical longitudinal data. Skipping them because you are busy pushing back or adapting the card is a failure mode.`;
+
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
@@ -53,7 +74,7 @@ serve(async (req) => {
     let hadReplan = false;
 
     // First model call.
-    let r = await decide(buildSystemPrompt(date, packet), messages);
+    let r = await decide(buildSystemPrompt(date, packet) + COACHING_RULES, messages);
     let decision = r.decision;
     turnProvider = r.provider;
     turnCount += 1;
@@ -91,7 +112,9 @@ serve(async (req) => {
         ? `\n\nFULL LIST of BANNED keywords for this athlete — do NOT use any exercise whose name contains these: ${allBanned.join(", ")}. Pick COMPLETELY different movements.`
         : "";
       const toolNote = `Your "${rejected.action}" was BLOCKED by the safety backstop. Rejected exercises: ${violationList}.${bannedStr}\n\nRewrite the card with safe alternatives and explain what you changed.`;
-      r = await decide(buildSystemPrompt(date, packet) + "\n\nSYSTEM: " + toolNote, messages);
+      // Replan call: re-anchor the logging rules in case the user's prior turn
+      // also contained a goal / readiness signal that the first pass missed.
+      r = await decide(buildSystemPrompt(date, packet) + "\n\nSYSTEM: " + toolNote + COACHING_RULES, messages);
       decision = r.decision;
       turnProvider = r.provider;
       turnCount += 1;

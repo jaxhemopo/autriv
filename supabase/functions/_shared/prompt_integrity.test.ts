@@ -514,3 +514,97 @@ CORRECT shape:
     "synthetic example should parse to { actions: [], message: 'hi' }",
   );
 });
+
+// -----------------------------------------------------------------------------
+// 10. COACHING_RULES — final-position emphasis (cycle 32)
+// -----------------------------------------------------------------------------
+//
+// Why this section exists:
+// The buildSystemPrompt body already covers set_goal + log_readiness in
+// multiple places (ACTION SEQUENCING & SAFETY TRIAGE, GOAL-SETTING GUARDRAILS,
+// ACTION COMPLETENESS RULE). Cycle 32 adds a small `COACHING_RULES` constant
+// that is APPENDED to every decide() call as a final-position emphasis block.
+// Production traces showed the model still occasionally dropped these logging
+// actions when focused on a safety intervention or card adaptation; the
+// final-position placement leverages recency bias to re-anchor the rule.
+//
+// What these tests assert:
+//   1. COACHING_RULES is defined at module scope in coach-chat/index.ts
+//   2. It contains BOTH the GOAL LOGGING and READINESS LOGGING rules
+//   3. It is concatenated onto the first decide() call (pass-1)
+//   4. It is ALSO concatenated onto the replan decide() call (so a goal /
+//      readiness signal in the user's prior turn gets caught on replan too)
+//   5. It is NOT concatenated into the buildSystemPrompt body itself
+//      (that would double-count and bloat token cost on every turn)
+//
+// These tests read coach-chat/index.ts as raw text and look for the literal
+// COACHING_RULES identifier + both decide() call sites. No parsing — just
+// grep-equivalent substring assertions, kept simple so they don't drift if
+// the file is refactored (the risk register M-016 dual-source drift guard
+// pattern applies in spirit: the literal "COACHING_RULES" token has to be
+// present in both locations or the guard trips).
+
+Deno.test("prompt integrity: COACHING_RULES constant is defined", () => {
+  assert(
+    coachChatSource.includes("const COACHING_RULES"),
+    "COACHING_RULES constant must be defined at module scope (hoisted above serve())",
+  );
+});
+
+Deno.test("prompt integrity: COACHING_RULES contains GOAL LOGGING + READINESS LOGGING rules", () => {
+  // Extract just the COACHING_RULES template literal body. The closing fence
+  // is the same `` `; `` shape as buildSystemPrompt's — `}` is not present
+  // inside the constant so we use a simple backtick-fence search.
+  const idx = coachChatSource.indexOf("const COACHING_RULES");
+  assert(idx !== -1, "precondition: COACHING_RULES constant must exist");
+  const tickOpen = coachChatSource.indexOf("`", idx);
+  assert(tickOpen !== -1, "precondition: COACHING_RULES must be a template literal");
+  const tickClose = coachChatSource.indexOf("`;", tickOpen + 1);
+  assert(tickClose !== -1, "precondition: COACHING_RULES template literal must close with `;");
+  const body = coachChatSource.slice(tickOpen + 1, tickClose);
+  assert(
+    body.includes("GOAL LOGGING"),
+    "COACHING_RULES must contain the GOAL LOGGING rule",
+  );
+  assert(
+    body.includes("READINESS LOGGING"),
+    "COACHING_RULES must contain the READINESS LOGGING rule",
+  );
+  assert(
+    body.includes("set_goal"),
+    "GOAL LOGGING rule must reference set_goal",
+  );
+  assert(
+    body.includes("log_readiness"),
+    "READINESS LOGGING rule must reference log_readiness",
+  );
+  assert(
+    body.includes("longitudinal data") || body.includes("long-term picture") ||
+      body.includes("failure mode"),
+    "COACHING_RULES must carry the rationale framing (why logging matters)",
+  );
+});
+
+Deno.test("prompt integrity: COACHING_RULES is applied to BOTH decide() call sites", () => {
+  // The first decide() call is the pass-1 turn call; the second is the replan
+  // call after a safety backstop rejection. BOTH must carry COACHING_RULES
+  // so that logging rules are present at every model decision point in a turn.
+  // We count occurrences of `+ COACHING_RULES` in the file — should be ≥ 2.
+  const matches = coachChatSource.match(/\+\s*COACHING_RULES/g) ?? [];
+  assertGreater(
+    matches.length,
+    1,
+    `COACHING_RULES must be concatenated onto BOTH decide() calls (pass-1 + replan). Found ${matches.length} concatenation site(s).`,
+  );
+  // Also assert it's NOT concatenated inside buildSystemPrompt itself (would
+  // double-count and bloat token cost on every call; final-position emphasis
+  // is the whole point of the placement).
+  const fnIdx = coachChatSource.indexOf("function buildSystemPrompt(");
+  const fnEndIdx = coachChatSource.indexOf("}\n\nasync function decide(", fnIdx);
+  assert(fnIdx !== -1 && fnEndIdx !== -1, "could not locate buildSystemPrompt body");
+  const fnBody = coachChatSource.slice(fnIdx, fnEndIdx);
+  assert(
+    !fnBody.includes("COACHING_RULES"),
+    "COACHING_RULES must NOT appear inside buildSystemPrompt body — it's appended at the call site, not embedded in the prompt",
+  );
+});
