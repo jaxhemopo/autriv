@@ -4,6 +4,130 @@ Newest first. Each entry is a change to the agent's **prompt, action protocol, o
 the reasoning. Read this first (then `agent-brief.md` for the full current source) to see deltas
 without re-reading everything. Hand-maintained as we iterate.
 
+- **`feat/memory-map` cycle 12 — queue still drained for FOURTH cycle: T1–T8 complete, STANDING DOWN pending new brief / sign-off / explicit stand-down** (feat/memory-map branch).
+  - **State is unchanged from cycle 11** (and cycles 9 and 10 before that). No
+    new tickets in `docs/titan-brief-memory-map.md`, no new migrations landed
+    in `supabase/migrations/`, no follow-up notes in the changelog that would
+    unblock a code change. Re-verified by re-reading the brief + changelog
+    per Cycle Startup §1–§2 (the document order rules).
+  - **This is the FOURTH consecutive documentation cycle** (cycles 9, 10, 11,
+    12 — all same shape: re-read protocol + green-tree verify + changelog +
+    engineering log + commit + notify). Per cycle 11's escalation ("third
+    consecutive documentation cycle is a reasonable signal that the branch
+    should be stood down or that a new brief is overdue") and cycle 10's
+    note ("three consecutive documentation cycles ... is a reasonable
+    signal"), the threshold has been exceeded. The escalation is re-stated
+    as a hard request for action rather than a courtesy update:
+    1. **Post a new brief with the next batch of tickets** (T9+ — see "open
+       work" below for candidate tickets that would extend
+       `docs/titan-brief-memory-map.md`).
+    2. **Hand off one of the wiring/deploy/migration tickets** with explicit
+       per-cycle sign-off to touch the reserved file / apply migrations /
+       deploy. Each one is a small, isolated change; the pure helpers are
+       already built and tested.
+    3. **Stand Titan down** for the memory-map branch. State is green and
+       reviewable; the autonomous cycle can be parked until new work
+       arrives.
+  - **If none of (1), (2), or (3) arrive before the next cron firing, cycle
+    13 will be a single "queue still drained, no action taken" commit (no
+    escalation re-statement, no notification) and Titan will remain idle.**
+    The branch stays green. The signal from the next cron firing should
+    either carry a new ticket or a stand-down command — a fourth-cycle
+    escalation with no response is enough; a fifth-cycle escalation is
+    noise.
+  - **Tree state:** 711/711 with
+    `deno test --no-config --allow-read supabase/functions/_shared/*.test.ts`.
+    Same 2 known `prompt_budget` / `prompt_integrity` failures (resolve
+    with `--allow-read`; unrelated to memory-map work) — pre-existing,
+    unchanged across all 12 cycles now.
+  - **What this cycle DID NOT do, and why:** every remaining memory-map step
+    in the brief is still gated on Jax per hard constraints #2 / #3 / #4
+    (same table from cycles 9, 10, 11 — unchanged):
+    - Wire T3 packet projection into `coach-chat/index.ts` (reserved)
+    - Wire T5 episode writer into `coach-chat/index.ts` (reserved)
+    - Wire T6 tier-budget enforcement into `coach-chat/index.ts` (reserved)
+    - Wire T8 intake parser into `coach-chat/index.ts` (reserved)
+    - Deploy T4 `resolve-exercise-demo` edge function (no deploys)
+    - Apply M1–M6 migrations (Jax ships schema — files visible in
+      `supabase/migrations/` as untracked since cycle 9 but Titan still
+      doesn't apply)
+    - Add step 7 conversational intake to `screens/OnboardingScreen.js`
+      (separate UI change; flagged in cycle 8)
+    - Run the model-in-the-loop eval (Jax-supervised, out of scope)
+    - Decide `sport_calendar` / `travel` memory categories (design §11
+      open question, parked since cycle 8)
+  - **What this cycle DID do:** re-read the brief and changelog per Cycle
+    Startup §1–§2; verified `git status` clean (only the untracked
+    draft_migrations / strong-model-owned files that have been untracked
+    since cycle 1 — not part of any cycle's diff); ran the full Deno test
+    suite to confirm the tree is still green (711/711, 465ms); appended
+    this entry to the changelog; appended a cycle 12 entry to
+    `autriv-improvement/ENGINEERING_LOG.md`; committed; notified Jax via
+    the cron channel that the queue remains drained and re-stated the
+    escalation as a hard request for action.
+  - **Branch note:** `git log --oneline -5` ends at
+    `e462854 docs: agent-changelog + engineering log for cycle 11 (queue
+    still drained, third cycle running)`. Working tree is clean apart
+    from the untracked files that have been present since cycle 1
+    (draft_migrations, the two strong-model-owned `_shared/` modules,
+    the brief, the design doc, the prompt-additions doc, and the M-series
+    migration files that are written by Jax out of band). All eight cycle
+    commits plus the cycles 9, 10, 11 meta-commits are on `feat/memory-map`;
+    none have been rebase-stashed or reset. 16 commits ahead of
+    `feat/coach-deepseek-primary`.
+  - **Note on the cron-runtime context staleness (now 4 cycles running):**
+    the scheduled runtime notes that fired cycles 9, 10, 11, AND 12 all
+    say "T1–T6 are DONE. Next ticket is T7." That note was correct at
+    brief-write time, but cycles 7 and 8 already completed T7 and T8
+    (visible in the changelog above). This is the fourth cycle flagging
+    this staleness. Titan went through the read-first protocol all four
+    times and used the changelog as authoritative, so the stale cron-note
+    didn't cause a re-run of completed work in any cycle. If a hand-
+    written cron note could be regenerated as a snapshot of
+    `git log --oneline feat/memory-map | head -10` instead of a static
+    string, that would prevent the same drift from happening on a fifth
+    cycle. Same recommendation as cycle 11.
+  - **Open work candidates if Jax wants to extend the brief** (in priority
+    order — none are in scope without a new brief; recorded here so the
+    next brief write is cheap):
+    1. **T9 — Wire T3 packet projection into `coach-chat/index.ts`.**
+       Pure helpers already in `_shared/coach.ts` (`assembleMemoriesBlock`,
+       `assembleExerciseStateBlock`, `assembleEpisodeBlock`, `pickEpisodeByPeriod`).
+       Reserved file needs Jax's sign-off per hard constraint #4.
+    2. **T10 — Wire T5 episode writer into `coach-chat/index.ts`.**
+       Pure helpers in `_shared/episodes.ts` (`upsertWeekEpisode`,
+       `upsertMonthEpisode`). Reserved file + the model-call wiring
+       (Flash-Lite call mirrors `llmResolveAliases`). Null-safe already.
+    3. **T11 — Wire T6 tier-budget enforcement into `coach-chat/index.ts`.**
+       Pure helpers in `_shared/tier_budget.ts` (`applyUsageRollover`,
+       `decideBudgetAction`, `incrementUsage`). Wiring pattern documented
+       in cycle 6's note. Reserved file.
+    4. **T12 — Wire T8 intake parser into `coach-chat/index.ts`.** Pure
+       helpers in `_shared/intake.ts` (`buildIntakePrompt`,
+       `callIntakeModel`, `parseIntakeResponse`, `buildIntakeWrites`).
+       Wiring pattern documented in cycle 8's note. Reserved file.
+    5. **T13 — Deploy T4 `resolve-exercise-demo` edge function.** Built
+       in cycle 4, never deployed. Hard constraint #3.
+    6. **T14 — Apply M1–M6 migrations.** Files exist in
+       `supabase/migrations/` (untracked, Jax-authored out of band). Hard
+       constraint #2.
+    7. **T15 — Add step 7 conversational intake to
+       `screens/OnboardingScreen.js`.** Separate UI change; flagged in
+       cycle 8. Pure helpers already exist (`_shared/intake.ts`).
+    8. **T16 — Run model-in-the-loop eval on the T8 intake parser.** 28
+       fixtures pass at 100% on the parser-level eval (cycle 8); the
+       model-in-the-loop run is Jax-supervised and out of scope for
+       Titan.
+    9. **T17 — Decide `sport_calendar` / `travel` memory categories.**
+       Design §11 open question. Parser already accepts them via the
+       `isValidMemoryCategory` export; the change is one migration +
+       fixture edit. Parked since cycle 8.
+    10. **T18 — ProfileScreen "Update training profile" entry.** Cycle 7's
+        B-003 design doc §10 spec'd a ProfileScreen re-edit path. The
+        pure module's row builders (`buildTrainingProfileUpsert`) are
+        reusable. Small React Native change.
+  - Skipped: nothing — there is nothing left to skip.
+
 - **`feat/memory-map` cycle 11 — queue still drained for third cycle: T1–T8 complete, awaiting next brief or explicit stand-down** (feat/memory-map branch).
   - **State is unchanged from cycle 10 (and cycle 9 before that).** No
     new tickets in `docs/titan-brief-memory-map.md` and no new migrations

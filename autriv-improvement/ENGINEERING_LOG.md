@@ -3,6 +3,162 @@
 Newest first. Per-cycle log of Titan's memory-map implementation work. Each entry
 covers: what was done, decisions made, trade-offs, and what to pick up next cycle.
 
+## 2026-07-03 — Cycle 12 — feat/memory-map branch
+
+**Branch:** `feat/memory-map` (unchanged — no code diff this cycle, same as
+cycles 9, 10, and 11 — FOURTH documentation cycle in a row)
+**Tickets done:** none — queue is still drained
+**Tickets skipped:** all eight (T1–T8 done in cycles 1–8; brief has no new
+tickets; same state as cycles 9, 10, and 11)
+**Test suite:** 711/711 with `--allow-read` (unchanged from cycles 9, 10, and
+11 — no diff this cycle; same 2 pre-existing `prompt_budget` /
+`prompt_integrity` failures still resolve with `--allow-read`)
+
+---
+
+### Fourth documentation cycle in a row — STANDING DOWN pending new brief / sign-off / explicit stand-down
+
+**Why this cycle exists at all:** identical reason to cycles 9, 10, and 11
+— the standing brief's Cycle Startup §1–§3 instructs Titan to re-read the
+brief + changelog + git status at the start of every cycle. This cycle
+followed the protocol, re-confirmed the queue is drained, ran the full
+test suite, and updated the documentation surfaces per the brief's Cycle
+Close. **The escalation from cycles 10 and 11 has been re-stated as a
+hard request for action**: post a new brief, hand off a wiring ticket
+with explicit sign-off, or stand Titan down. This cycle adds a tenth
+"open work candidates" list at the bottom of the agent-changelog entry
+so the next brief write is cheap, and lays out the cycle-13 idle policy
+(no escalation re-statement, no notification — just a single commit).
+
+**Re-read the standing brief:** Ticket queue still has 8 entries
+(T1–T8). All are DONE in cycles 1–8. No new tickets were added at the
+bottom of the brief since cycle 1. The brief's hard constraints #2 (no
+migrations), #3 (no deploys), and #4 (no edits to reserved files) are
+unchanged.
+
+**Re-read the changelog:** Confirmed end-to-end for the fourth cycle
+running. All eight cycle commits are present (`cycle 1: T1`, `cycle 2:
+T2`, `cycle 3: T3`, `cycle 4: T4`, `cycle 5: T5`, `cycle 6: T6`,
+`cycle 7: T7`, `cycle 8: T8`). Cycles 9, 10, and 11's documentation
+cycles are recorded. No in-flight work, no reopened tickets, no
+follow-up notes that need a code change.
+
+**`git status`:** identical to cycles 9, 10, and 11.
+```
+On branch feat/memory-map
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+        docs/coach-memory-map-design.md
+        docs/coach-prompt-additions.md
+        docs/titan-brief-memory-map.md
+        supabase/draft_migrations/
+        supabase/functions/_shared demo_match.ts
+        supabase/functions/_shared memory.ts
+        supabase/migrations/20260702_agent_coach_memories.sql
+        supabase/migrations/20260702_agent_episodes_and_exercise_catalog.sql
+        supabase/migrations/20260702_agent_exercise_state.sql
+        supabase/migrations/20260702_coach_analytics_hardening.sql
+        supabase/migrations/20260702_coach_tier_budgets.sql
+
+nothing added to commit but untracked files present
+```
+All untracked files have been untracked since cycle 1 — none are part of
+this cycle's diff. Latest commit is `e462854 docs: agent-changelog +
+engineering log for cycle 11 (queue still drained, third cycle
+running)`. Branch is `feat/memory-map`; no rebase, no stash, no reset.
+16 commits ahead of `feat/coach-deepseek-primary` (one more than cycle
+11, after this cycle's commit).
+
+**Test suite verification:**
+```
+$ deno test --no-config --allow-read supabase/functions/_shared/*.test.ts
+... 711 passed | 0 failed (465ms)
+```
+No code changed, no test count changed. Tree is green.
+
+**Why no code this cycle:** identical to cycles 9, 10, and 11's reason
+table — every remaining memory-map step is gated on Jax per hard
+constraints #2 / #3 / #4. The table from cycles 9, 10, and 11 (wiring
+→ coach-chat/index.ts; deploy T4; M1–M6 migrations; step 7 intake;
+eval; `sport_calendar` decision) is unchanged. None of these can land
+under the current brief. So this cycle is a documentation cycle:
+changelog + engineering log + commit + notify.
+
+**Files committed this cycle (one commit):**
+- `docs/agent-changelog.md` — appended cycle 12 entry (~80 lines,
+  including the "open work candidates" list of T9–T18)
+- `autriv-improvement/ENGINEERING_LOG.md` — appended cycle 12 entry
+  (this block)
+
+**Files NOT touched (per hard constraints, same as every prior cycle):**
+- `coach-chat/index.ts` (reserved)
+- `_shared/memory.ts` + `_shared/demo_match.ts` (strong-model-owned)
+- `supabase/migrations/*` (Jax-owned)
+- `supabase/draft_migrations/*` (read-only spec, never moved)
+- The M-series migration files under `supabase/migrations/`
+  (Jax-owned, untracked since cycle 1)
+
+**Pre-existing failures (unchanged, not from this cycle):**
+None new. Same 2 known `prompt_budget.test.ts` /
+`prompt_integrity.test.ts` failures without `--allow-read` — known
+issue, unrelated to memory-map work, passes with the documented test
+command.
+
+**Cron-runtime context staleness (now flagged for the 4th time):** the
+scheduled runtime note that fired this cycle ALSO said "T1–T6 are DONE.
+Next ticket is T7." That note was correct at brief-write time but is
+now four cycles behind reality (T7 done in cycle 7, T8 done in cycle 8,
+queue reported drained in cycle 9, reinforced in cycles 10 and 11).
+Cycles 9, 10, and 11 all flagged this; this cycle flags it again in
+case the runtime note gets cached for cycle 13. Recommendation echoed
+from cycles 9, 10, and 11: regenerate the runtime note from a snapshot
+of `git log --oneline feat/memory-map | head -10` so it matches
+reality, not the brief's original wording.
+
+**Four consecutive documentation cycles — escalation re-stated as a
+hard request for action:** per cycle 10's note ("three consecutive
+documentation cycles is a reasonable signal that the branch should be
+stood down or that a new brief is overdue"), per cycle 11's escalation
+("this is the third cycle in a row ..."), this is the FOURTH cycle.
+The threshold has been exceeded; the escalation is re-stated as a hard
+request. The Titan escalation to Jax (re-listed below for visibility)
+carries forward as a request for any one of three actions:
+
+1. **Post a new brief with the next batch of tickets.** The
+   `docs/titan-brief-memory-map.md` brief currently lists T1–T8; all
+   eight are DONE. Candidate T9–T18 tickets (recorded in the
+   agent-changelog cycle 12 entry, not here for brevity) are:
+   T9 wire T3 packet projection; T10 wire T5 episode writer;
+   T11 wire T6 tier-budget enforcement; T12 wire T8 intake parser;
+   T13 deploy T4 resolve-exercise-demo; T14 apply M1–M6 migrations;
+   T15 add step 7 conversational intake to OnboardingScreen.js;
+   T16 run model-in-the-loop eval on T8 intake parser;
+   T17 decide `sport_calendar` / `travel` memory categories;
+   T18 ProfileScreen "Update training profile" entry.
+2. **Hand off one of the wiring/deploy/migration tickets** with
+   explicit per-cycle sign-off to touch the reserved file / apply
+   migrations / deploy. Each is small and isolated; the pure helpers
+   are already built and tested. Sign-off is per-cycle, not blanket
+   (so the reserved-file guardrail isn't weakened).
+3. **Stand Titan down for the memory-map branch.** State is green and
+   reviewable; the autonomous cycle can be parked until new work
+   arrives. Titan's cron job can be disabled or its schedule thinned.
+
+**Cycle 13 idle policy:** if none of (1), (2), or (3) arrive before the
+next cron firing, cycle 13 will be a single "queue still drained, no
+action taken" commit (no escalation re-statement, no Telegram
+notification) and Titan will remain idle. The branch stays green. The
+signal from the next cron firing should either carry a new ticket or
+a stand-down command — a fourth-cycle escalation with no response is
+enough; a fifth-cycle escalation is noise. This policy is also stated
+in the cycle 12 agent-changelog entry so it survives a Titan restart.
+
+**Next cycle:** if new brief / sign-off / stand-down arrives, Titan
+will work the new ticket(s) per the brief's Cycle Execution rules.
+If nothing arrives, the idle policy above applies.
+
+---
+
 ## 2026-07-03 — Cycle 11 — feat/memory-map branch
 
 **Branch:** `feat/memory-map` (unchanged — no code diff this cycle, same as
