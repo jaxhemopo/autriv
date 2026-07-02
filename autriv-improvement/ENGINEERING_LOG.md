@@ -3,6 +3,95 @@
 Newest first. Per-cycle log of Titan's memory-map implementation work. Each entry
 covers: what was done, decisions made, trade-offs, and what to pick up next cycle.
 
+## 2026-07-02 — Cycle 4 — feat/memory-map branch
+
+**Branch:** `feat/memory-map` (continued from cycle 3)
+**Tickets done:** T4 (complete, committed — NOT deployed)
+**Tickets skipped:** T5–T8 (not reached this cycle)
+**Test suite:** 86 in `pure.test.ts`; 535/537 on full suite (same 2 pre-existing
+failures in `prompt_budget.test.ts` / `prompt_integrity.test.ts`)
+
+---
+
+### T4 — `resolve-exercise-demo` edge function ✅ DONE (build only, not deployed)
+
+**Spec:** design doc §6.2
+
+**Files committed:**
+- `supabase/functions/resolve-exercise-demo/pure.ts` — zero external imports, 15 pure helpers
+- `supabase/functions/resolve-exercise-demo/pure.test.ts` — 86 tests
+- `supabase/functions/resolve-exercise-demo/index.ts` — full 4-stage pipeline entrypoint
+
+**Key design decisions:**
+
+1. **Trigram similarity: JS approximation + Postgres RPC.**
+   `nameSimilarity` (JS 3-gram shingle Jaccard) is used for (a) post-DB sort + cap
+   and (b) offline unit testing. The Postgres `pg_trgm` extension does the heavy
+   lifting at runtime via `match_exercise_candidates` RPC.
+
+2. **Stage routing is fully pure.** `decidePipelineAction` takes `(exactRow,
+   nearCandidates, todayIso)` and returns one of five discriminated-union actions:
+   `reuse_exact`, `reuse_near`, `fetch_new`, `skip_blocked`, `throttle_skip`.
+   All five are reachable and tested. The entrypoint pattern-matches on `kind`.
+
+3. **Null-safe RPC fallback.** If `match_exercise_candidates` RPC doesn't exist
+   (pre-migration), the catch block detects `does not exist` / code `42883` and
+   returns `[]`. The function proceeds to Stage 3 (YouTube fetch) — the catalog row
+   still gets inserted, enabling later Stage 1 hits.
+
+4. **YouTube API: search endpoint only, duration_s=0 sentinel.** The search
+   endpoint doesn't return `duration_s`. We pass `duration_s=0` to the model. The
+   hard filter `filterVideoCandidates` drops duration=0 entries (DEMO_MIN_DURATION_S=20);
+   the model prompt tells it to prefer short clear demos which is the spirit of the
+   20-360s bound.
+
+5. **Upsert conflict handling.** The unique constraint on `normalized_name` means two
+   concurrent Stage 3 inserts race. The upsert catches the conflict, re-reads the
+   existing row, and uses that for the rest of the pipeline. No crash, no orphan row.
+
+6. **Stage 2 only on exact miss.** Per spec: "near-match (one Flash-Lite call, only
+   on exact miss)". A flagged or stale-unresolved exact row goes to Stage 3 (fetch-new
+   with rejected-list exclusion), not to Stage 2. Enforced in `decidePipelineAction`
+   and verified in the test.
+
+7. **Alias growth only on Stage 2.** `buildCatalogResolvePatch` takes an
+   `isStage2NearMatch` flag: true → append new normalized name to `aliases`; false →
+   aliases unchanged. Stage 1 already keyed on `normalized_name`.
+
+8. **Flag reset on Stage 4 re-resolve.** When a flagged row is re-fetched and a
+   new video picked, `resetFlags=true` zeros `flag_count`. The rejected video id is
+   preserved in `demo_meta.rejected[]` via the spread.
+
+9. **Fire-and-forget contract: all errors → 200-noop.** Config errors, JSON parse
+   failures, validation, DB errors, YouTube API errors, model errors — all return
+   `{status:"noop",decisions:[...]}` with 200. Only missing `Authorization` → 401.
+
+10. **Dry-run mode.** `?dry_run=1` query param or `DRY_RUN=1` env disables all DB
+    writes and returns full decision records for each exercise.
+
+**Escalation for Jax — migration needed before Stage 2 works:**
+The `match_exercise_candidates` RPC referenced in `findNearCandidates` is not yet
+created. It needs to be part of the M4 migration:
+```sql
+create or replace function match_exercise_candidates(
+  search_name text, similarity_threshold float, max_results int
+) returns setof exercise_catalog
+language sql stable as $$
+  select * from exercise_catalog
+   where similarity(normalized_name, search_name) > similarity_threshold
+  order by similarity(normalized_name, search_name) desc limit max_results;
+$$;
+```
+Until this is applied, the function falls back to Stage 3 for every novel movement.
+
+**Pre-existing failures (unchanged):**
+- `prompt_budget.test.ts` / `prompt_integrity.test.ts` — need `--allow-read` to
+  inspect `coach-chat/index.ts` (reserved file). These were failing before cycle 1.
+
+**Next cycle:** resume at T5 (`episodes` writer, design doc §5).
+
+---
+
 ## 2026-07-02 — Cycle 3 — feat/memory-map branch
 
 **Branch:** `feat/memory-map` (continued from cycle 2)
@@ -277,3 +366,46 @@ this cycle's diff)
 - `prompt_budget.test.ts` / `prompt_integrity.test.ts` — need `--allow-read` to inspect `coach-chat/index.ts` (a reserved file). These were failing before this cycle; the full `deno test --no-config` run shows 358/360.
 
 **Next cycle:** resume at T2 (period helpers for episodes, design doc §5).
+
+---
+
+## 2026-07-02 — Cycle 5 (T5: episode writer)
+
+**Files added:**
+- `_shared/episodes.ts` — pure helpers + non-pure write path
+- `_shared/episodes.test.ts` — 58 tests
+
+**Key decisions made:**
+
+1. **File structure:** pure helpers at the top (15 exports: classifyCardType, emptyTypeCounts, computeWeekStats, computeMonthStats, clampSummary, clampOutlook, summarizeReadinessForPrompt, buildWeekPromptInput, buildMonthPromptInput, shouldFireWeekEpisode, shouldFireMonthEpisode, buildWeekSummaryPrompt, buildMonthSummaryPrompt, parseWeekSummary, parseMonthSummary). Non-pure write path at the bottom (3 exports: isEpisodesTableMissing, callEpisodeModel, upsertWeekEpisode, upsertMonthEpisode — 4 total, the constant EPISODE_MODEL is in the consts section). The `context_date_math` helpers (weekBoundsFor, monthBoundsFor, isFirstInteractionOfNewWeek/Month) are imported at the top so the pure gates can compose them; this is the only external dep in episodes.ts (a parallel module, not a Supabase import, so the test suite runs with zero permissions flags).
+
+2. **`computeWeekStats` period filter:** period boundaries are INCLUSIVE — cards on period_start and period_end both count. Defensive: cards with no `card_date`, no `status`, or non-object are silently dropped (the caller should prefilter but the writer must never throw on bad data).
+
+3. **`computeWeekStats` 'skipped' semantics:** status='skipped' does NOT count as planned. A planned-then-skipped card was never going to be done, so adding it to sessions_planned would inflate the rollup. Only status='done' and status='planned' contribute.
+
+4. **`computeMonthStats` partial-shape tolerance:** if a future migration adds a new `types` key (e.g. `"rehab-prehab": N`), week rows with the old partial shape still sum correctly — the loop only iterates over the keys present in `emptyTypeCounts()`, missing keys stay at 0. This is the only forward-compat hook in the file.
+
+5. **`clampSummary` trims outer whitespace** before slicing. Model responses frequently carry leading/trailing newlines; without trim, the packet would render with awkward whitespace. The trim does NOT change valid content. Non-string input → empty string (writer treats this as a failed prompt and aborts the upsert). `clampOutlook` returns null on empty after trim so the writer can omit the field cleanly on week rows with no outlook (a valid model response shape).
+
+6. **Prompt input shape-stability:** `buildWeekPromptInput` and `buildMonthPromptInput` emit the same line shapes across all input variants (Period, Cards, Stats / Week summaries, Stats). This makes the test diffs trivially readable when the shape changes — no surprise re-orderings.
+
+7. **Stats line in the prompt input:** the stats are computed in code and emitted in the input as `Stats: done=N planned=M types={...}`. The system prompt explicitly tells the model NOT to repeat the stats in the summary. This is the design §5 "stats computed in code, never model-written" rule, applied to the prompt as well as the upsert.
+
+8. **Pure gate composition:** `shouldFireWeekEpisode` and `shouldFireMonthEpisode` are three-signal AND-gates:
+   - (a) `isFirstInteractionOfNewWeek/Month` from context_date_math — the period-boundary check
+   - (b) `cardsInPrevPeriod.length >= EPISODE_MIN_CARDS_FOR_WEEK` (or the week-row equivalent) — the design §5 "≥1 card / ≥1 week row" gate
+   - (c) Defensive: at least one card/week-row must have a `card_date` / `period_start` inside the prev period (caller prefilter verification)
+   Returns `{shouldWrite, reason}` with 5 possible reasons per gate so the caller (and the test suite) can spot which signal blocked.
+
+9. **Prompt builder ceilings:** `buildWeekSummaryPrompt` and `buildMonthSummaryPrompt` bake the EPISODE_*_MAX constants into BOTH the system message AND the user message (the model's JSON-mode response schema). This double-mention is defensive — the system message steers the model's natural language, the user message enforces the literal JSON constraint.
+
+10. **Non-pure write path null-safety:** every Supabase read is checked for `isEpisodesTableMissing(err)` and returns `{written: false, reason: "table_missing"}` on match. Real errors (RLS denial, JWT expiry, network) are surfaced via `console.warn` and return `{written: false, reason: "..."}` with a descriptive reason. The model call mirrors `llmResolveAliases` exactly (Flash-Lite, temperature 0, thinking off, JSON mode, maxOutputTokens=1024, never throws).
+
+11. **Upsert conflict target:** `onConflict: "user_id,period_type,period_start"` matches the unique constraint in `20260702_agent_episodes_and_exercise_catalog.sql`. Re-running the write for the same period updates the existing row (handy for re-fires after a model parse error).
+
+12. **No call site in this cycle:** the writer is a callable module the coach-chat wiring will invoke later, per the Titan T5 brief. The natural landing site is the existing per-call guard in `coach-chat/index.ts` (after the packet is assembled, before the model call) but coach-chat is reserved per hard constraint #4 — needs Jax's sign-off. The recommended call pattern (for the wiring cycle) is `await Promise.allSettled([upsertWeekEpisode(...), upsertMonthEpisode(...)])` so they don't block the user-facing response.
+
+**Pre-existing failures (not from this cycle):**
+- `prompt_budget.test.ts` / `prompt_integrity.test.ts` — need `--allow-read` to inspect `coach-chat/index.ts` (a reserved file). These were failing before T1; the full `deno test --no-config` run shows 507/509.
+
+**Next cycle:** resume at T6 (tier budget helpers, design doc §9.2–9.3).

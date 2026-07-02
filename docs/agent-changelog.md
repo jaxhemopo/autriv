@@ -4,7 +4,108 @@ Newest first. Each entry is a change to the agent's **prompt, action protocol, o
 the reasoning. Read this first (then `agent-brief.md` for the full current source) to see deltas
 without re-reading everything. Hand-maintained as we iterate.
 
+- **`feat/memory-map` cycle 5 — T5: episode writer (build, not wired) + 58 tests** (feat/memory-map branch).
+  - New `_shared/episodes.ts` + `_shared/episodes.test.ts` covering the agent_episodes
+    lazy-write path (design doc §5). The file is the unit-testable surface that the
+    coach-chat wiring will invoke later; it follows the `_shared/cost.ts` /
+    `_shared/safety.ts` / `_shared/exercise_state.ts` pattern (pure helpers + clearly
+    separated non-pure wrappers, zero external deps in the pure section).
+  - **Pure helpers (15 exported):**
+    - `classifyCardType` / `emptyTypeCounts` — `EpisodeTypeCounts` shape-stable buckets
+      (strength / conditioning / mobility / rehab-prehab / other; case-insensitive,
+      unknown → other)
+    - `computeWeekStats(cards, periodStart, periodEnd)` — stats jsonb rollup; period
+      boundaries inclusive; non-array / null / missing-date / garbage rows all
+      handled; status='skipped' does NOT count as planned
+    - `computeMonthStats(weekRows)` — sum the stats of week rows; null stats rows
+      are skipped so one bad row doesn't poison the rollup; missing type keys
+      stay at 0
+    - `clampSummary(text, maxChars)` / `clampOutlook(text)` — length ceilings
+      (week ≤600 / month ≤400 / outlook ≤300); null/non-string → empty/null;
+      `clampSummary` trims outer whitespace (model responses frequently carry
+      newlines) and slices at a UTF-16 code-unit boundary; `clampOutlook` returns
+      null on empty after trim so the writer can omit the field cleanly
+    - `summarizeReadinessForPrompt(rows)` — compact `YYYY-MM-DD: sore N stiff N
+      energy N` line per day, sorted asc; missing scales omitted; all-null
+      scales still emit a date anchor (the timeline stays continuous)
+    - `buildWeekPromptInput({cards, readiness, periodStart, periodEnd})` —
+      shape-stable lines (Period / Cards / Readiness / Stats) with the
+      `EPISODE_WEEK_INPUT_CARD_CAP=50` defensive cap on cards
+    - `buildMonthPromptInput(weekRows)` — week summaries only (design §5: month
+      input = week summaries, never raw cards), sorted asc, outlook appended
+      when present, `EPISODE_MONTH_INPUT_WEEK_CAP=6` cap
+    - `shouldFireWeekEpisode(...)` / `shouldFireMonthEpisode(...)` — pure gates
+      that compose `isFirstInteractionOfNewWeek/Month` (from context_date_math)
+      with the design §5 "≥1 card / ≥1 week row" thresholds AND a defensive
+      check that the cards/week-rows actually fall in the previous period.
+      Returns `{shouldWrite, reason}` where reason is one of {no_cards,
+      no_bounds, no_cards_in_prev_period, same_week, new_week, no_week_rows,
+      no_week_rows_in_prev_month, same_month, new_month}
+    - `buildWeekSummaryPrompt(input)` / `buildMonthSummaryPrompt(input)` —
+      Flash-Lite system+user prompt pairs, JSON response mode, ceilings baked
+      into the system message so the model sees them twice (defensive)
+    - `parseWeekSummary(text)` / `parseMonthSummary(text)` — defensive JSON
+      parsers; non-string / empty / non-JSON / missing-summary → null so the
+      writer can skip the upsert and surface a `console.warn`
+  - **Non-pure write path (3 exported, null-safe):**
+    - `isEpisodesTableMissing(err)` — table-missing detector mirroring
+      `isMissingRelationError` in `_shared/coach.ts:294-308`. Detects
+      SQLSTATE 42P01, PostgREST PGRST204, and 'does not exist' message
+      phrasing. RLS denial / JWT expiry / network errors are NOT misclassified.
+    - `callEpisodeModel(system, user, apiKey?)` — mirrors `llmResolveAliases`
+      shape exactly: Flash-Lite, temperature 0, thinking off, JSON mode,
+      maxOutputTokens=1024, never throws. Returns null on any failure.
+    - `upsertWeekEpisode({supabase, userId, today, anchor, apiKey?})` /
+      `upsertMonthEpisode({supabase, userId, today, apiKey?})` — fire-and-
+      forget write paths. Every failure path returns `{written: false,
+      reason: string}` (table_missing / no_anchor / no_cards / same_week /
+      model_parse_failed / upsert_failed / etc.) so the caller (coach-chat
+      wiring) can log without throwing. Same null-safety pattern as the
+      packet reader in `_shared/coach.ts:805-833`. Pulls the most recent
+      episode row → computes prev-period bounds → reads prev-period cards
+      (or week rows for month) → calls the pure gate → builds the prompt
+      input from pure helpers → calls the model → parses → upserts with
+      `onConflict: 'user_id,period_type,period_start'`. Stats are computed
+      in code (NEVER model-written) so the numbers can't drift.
+  - **Design ceiling constants exported (single source of truth for the
+    regression suite):** `EPISODE_WEEK_SUMMARY_MAX=600`, `EPISODE_MONTH_SUMMARY_MAX=400`,
+    `EPISODE_OUTLOOK_MAX=300`, `EPISODE_MIN_CARDS_FOR_WEEK=1`, `EPISODE_MIN_WEEK_ROWS_FOR_MONTH=1`,
+    `EPISODE_MODEL='gemini-2.5-flash-lite'`, `EPISODE_WEEK_INPUT_CARD_CAP=50`,
+    `EPISODE_MONTH_INPUT_WEEK_CAP=6`.
+  - **Tests:** 58 in `episodes.test.ts` (pure-only, zero permissions, no
+    `--allow-net` / `--allow-env`). Full suite: 507/509 (same 2 pre-existing
+    `prompt_budget` / `prompt_integrity` failures needing `--allow-read` on
+    the reserved `coach-chat/index.ts`).
+  - **Files NOT touched** (per hard constraints): `coach-chat/index.ts`
+    (reserved), `_shared/memory.ts` + `_shared/demo_match.ts` (strong-model-
+    owned), `supabase/migrations/*` (Jax-owned). NOT wired (no call site
+    from coach-chat yet — the writer is a callable module the coach-chat
+    wiring will invoke in a future cycle, per the Titan T5 brief). NOT
+    deployed.
+  - **Note for Jax — wiring landing site:** the natural place to call
+    `upsertWeekEpisode` / `upsertMonthEpisode` is the existing per-call
+    guard in `coach-chat/index.ts` (after the packet is assembled, before
+    the model call). That wiring is reserved (per hard constraint #4) and
+    needs Jax's sign-off. The two write functions are designed to be
+    invoked as `await Promise.allSettled([upsertWeekEpisode(...),
+    upsertMonthEpisode(...)])` so they don't block the user-facing
+    response — same fire-and-forget economics as the resolve-exercise-demo
+    function from T4.
+  - Skipped: T6–T8 (not reached this cycle).
+
+
 ## 2026-07-02
+
+- **`feat/memory-map` cycle 4 — T4: resolve-exercise-demo edge function (build, not deployed) + 86 tests** (feat/memory-map branch).
+  - New `supabase/functions/resolve-exercise-demo/` with three files:
+    - **`pure.ts`** — zero external imports, pure-pipeline helpers: `normalizeName`, `nameSimilarity` (JS trigram Jaccard, offline-testable approximation of Postgres `pg_trgm`), `pickNearMatchCandidates` (sort + cap post-DB prefilter), `shouldRetryUnresolved` (7-day throttle), `decidePipelineAction` (Stage 1/2/3/skip/throttle router), `buildCatalogInsert`, `buildCatalogResolvePatch`, `buildYouTubeSearchUrl`, `parseYouTubeSearchResponse`, `extractRejectedIds`, `buildCardExerciseUpdate`, `summarizeDecisions`, `validateResolveRequest`.  All five `PipelineAction` kinds reachable from the decision tree (reuse_exact, reuse_near, fetch_new, skip_blocked, throttle_skip).
+    - **`pure.test.ts`** — 86 exhaustive unit tests covering: similarity ranking, candidate cap + floor, throttle boundary (7-day, ±1 day), all five pipeline action branches, catalog row builders (Stage 1/2/3 shapes, alias growth on Stage 2 only, flag_count reset on Stage 4 re-resolve, prior-meta preservation), YouTube URL builder (embeddable + short filters, empty-key/query guard), YouTube response parser (garbage dropped, duration_s=0 as sentinel), rejected-id extraction, card exercise update, decision summariser, request validator.
+    - **`index.ts`** — entrypoint with full 4-stage pipeline wired to Supabase + Flash-Lite + YouTube Data API v3. Fire-and-forget contract: every failure path returns 200-noop (including config errors). `dry_run` query param or `DRY_RUN=1` env disables all DB writes and returns decision records without persisting. Stage 1: exact cache hit (write `video_link` + bump `usage_count`). Stage 2: trigram near-match RPC → Flash-Lite pick → alias growth + `video_link`. Stage 3: YouTube search → Flash-Lite video pick → upsert catalog row + `video_link`. Stage 4 self-healing (flag flow) is handled by the `flagged` status → Stage 3 path with `resetFlags=true` + `demo_meta.rejected[]` exclusion.
+  - **Null-safe fallback for missing RPC/table:** `findNearCandidates` catches `does not exist` / code 42883 errors from the trigram RPC and returns `[]` — the function degrades gracefully before the migration lands. Same pattern for the `exercise_catalog` table reads.
+  - **Escalation note for Jax:** The trigram near-match RPC (`match_exercise_candidates`) is referenced in the function but not yet created in `supabase/migrations/`. It needs to be added as part of the M4 migration (or as a separate additive migration) before this function can do Stage 2 lookups. The function currently falls back to Stage 3 on first write of a novel movement. The RPC definition should be: `create or replace function match_exercise_candidates(search_name text, similarity_threshold float, max_results int) returns setof exercise_catalog as $$ select * from exercise_catalog where similarity(normalized_name, search_name) > similarity_threshold order by similarity(normalized_name, search_name) desc limit max_results; $$ language sql stable;`.
+  - Files NOT touched (per hard constraints): `coach-chat/index.ts`, `_shared/memory.ts`, `_shared/demo_match.ts`, `supabase/migrations/*`. NOT deployed.
+  - Tests: 86 in `pure.test.ts`; 535/537 on the full suite (same 2 pre-existing `prompt_budget` / `prompt_integrity` failures needing `--allow-read`).
+  - Skipped: T5–T8 (not reached this cycle).
 
 - **`feat/memory-map` cycle 3 — T3: packet integration (memories/exercise_state/episodes) + 134 tests** (feat/memory-map branch).
   - Three additive blocks wired into `assembleContextPacket` (design doc §7):
