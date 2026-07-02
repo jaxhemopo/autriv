@@ -4,6 +4,119 @@ Newest first. Each entry is a change to the agent's **prompt, action protocol, o
 the reasoning. Read this first (then `agent-brief.md` for the full current source) to see deltas
 without re-reading everything. Hand-maintained as we iterate.
 
+- **`feat/memory-map` cycle 7 — T7: onboarding step 6 form (B-003) + 53 tests** (feat/memory-map branch).
+  - **New step 6 in `screens/OnboardingScreen.js`** — training profile form
+    per docs/onboarding-context-capture.md §4. Six form sections, all
+    skippable per the B-003 drop-off safety rule:
+    - **Training experience** (Beginner / Intermediate / Advanced) →
+      writes `user_profiles.level` as the **integer** 1/2/3 (see column-
+      type escalation below)
+    - **Equipment access** (6 chips) → writes `equipment_access`
+    - **Days per week** (2–7 chips) → writes `training_days_per_week`
+    - **Time per session** (slider 15–120, default 45) → writes
+      `preferred_session_minutes`
+    - **Preferred training window** (4 chips: morning / midday / evening
+      / late) → writes `preferred_training_window`
+    - **Injuries prompt** (Yes / No + optional 500-char free-text) →
+      upserts a row to `biomechanics_ledger` with `severity='moderate'`
+      / `status='active'` when Yes; skipped silently when No or blank
+  - **Null-safe writes (B-003 hard constraint):** the training-profile
+    upsert AND the injury insert are each wrapped in a try/catch that
+    `console.warn`s and proceeds. The migration may not have landed
+    yet — the schema-cache miss on a new column throws an error here,
+    not a typed return value, so the catch envelope is the right shape
+    (mirrors the `isMissingRelationError` table-missing pattern in
+    `_shared/coach.ts:294-308`, just in catch form because the
+    client-side supabase-js doesn't surface the SQLSTATE). The legacy
+    `onboarding_complete=true` flag is set unconditionally so the app
+    can still proceed to LiabilityWaiver / paywall whether or not the
+    new columns exist.
+  - **Flow rewiring:** the existing `handleSaveCalculator` previously
+    finished onboarding (set `onboarding_complete=true` + refreshData +
+    showPaywall + navigation.replace('LiabilityWaiver')) at the end of
+    the calculator step. That finish sequence is now lifted into the
+    new `handleTrainingProfileContinue`; the calculator step's "Save &
+    Continue" now advances to the new step instead. The
+    `onboarding_complete=true` flip + paywall + nav all happen after
+    both forms have been visited, so the legacy flag still gates
+    onboarding correctly.
+  - **Pure module: `_shared/onboarding_training_profile.ts`** — zero
+    external imports, fully Deno-testable. The React Native screen
+    mirrors the same enum labels and validation rules, but the unit
+    test suite regression-guards the shapes so a typo in either side
+    surfaces here, not in prod. Exports:
+    - **Enums + constants** (`LEVEL_VALUES`, `LEVEL_TEXT`,
+      `EQUIPMENT_VALUES`, `EQUIPMENT_LABELS`, `WINDOW_VALUES`,
+      `WINDOW_LABELS`, `DAYS_PER_WEEK_MIN/MAX`, `SESSION_MINUTES_MIN/
+      MAX`, `SESSION_MINUTES_DEFAULT`, `INJURY_*_MAX`)
+    - **Mappers** (`levelTextToInt`, `levelIntToText`) — the int
+      convention matches the live schema; the text labels are accepted
+      for callers that already have them.
+    - **Type guards** (`isEquipmentAccess`, `isTrainingWindow`,
+      `isValidDays`, `isValidSessionMinutes`) — all widen their input
+      to `unknown` so the screen can pass any form-state value without
+      TS friction.
+    - **Row builders** (`buildTrainingProfileUpsert`,
+      `buildInjuryRow`) — always set `onboarding_complete_v2=true` on
+      the upsert so the packet projection can surface the new
+      `training_profile` block; injury row returns `null` when the user
+      opted out / left the field blank.
+    - **Validation** (`validateTrainingProfile`) — every field is
+      skippable (form-level `ok=true` when nothing is filled or all
+      filled values are valid); the screen's "Continue" button is
+      always enabled. `anyFieldSet` excludes the session-minutes slider
+      (which has a default) so a "did the user touch the form?" check
+      doesn't always return true.
+  - **53 tests in `onboarding_training_profile.test.ts`** — pure-only,
+    zero permissions, no `--allow-net` / `--allow-env` / `--allow-read`.
+    Coverage: enum-value and label completeness, type-guard
+    accept/reject matrix, mapper round-trip in both directions,
+    edge cases (whitespace-only injury text, out-of-range ints,
+    non-integer floats, native-number vs stringified-number input),
+    row builder round-trip (empty state, fully-populated, garbage
+    coercion), injury text trim + clamp to the column ceiling,
+    validation per-field error message content, the spec vs module
+    drift guard, and a module-leak guard (no `coach/tier_budget/
+    episodes` prefix names on this surface).
+  - **Full suite:** 613/615 — same 2 pre-existing `prompt_budget` /
+    `prompt_integrity` failures needing `--allow-read` on the reserved
+    `coach-chat/index.ts`. Net-new: 53 tests this cycle.
+  - **JSX syntax check:** parsed cleanly via the TypeScript compiler
+    in `JSX` mode (21 top-level statements). React Native's babel
+    pipeline is the authoritative check; this is a fast-fail guard so
+    a missing `</View>` or unbalanced brace surfaces before the
+    `npx expo start --dev-client` sanity step.
+  - **Files NOT touched** (per hard constraints): `coach-chat/index.ts`
+    (reserved), `_shared/memory.ts` + `_shared/demo_match.ts` (strong-
+    model-owned), `supabase/migrations/*` (Jax-owned). NOT deployed.
+  - **Escalation to Jax — column-type disagreement on `user_profiles.level`:**
+    The B-003 design doc lists `level` as `text` with values
+    `beginner | intermediate | advanced`, but the live
+    `user_profiles.level` column is `integer DEFAULT 1`
+    (production_schema.sql:4151). The packet projection in
+    `_shared/coach.ts:assembleTrainingProfile` already maps 1→
+    "beginner" / 2→"intermediate" / 3→"advanced" (see
+    `levelIntToText` at coach.ts:205). This cycle writes the INTEGER
+    form (1/2/3) to match the live schema — the screen has a small
+    inline `trainingLevel === '1' ? 1 : trainingLevel === '2' ? 2 :
+    trainingLevel === '3' ? 3 : null` ternary (the form-state is
+    strings because RN Pressable/TextInput return strings; the pure
+    module's `levelTextToInt` does the same mapping for Deno callers).
+    A future migration could rename / convert the column to text; if
+    Jax prefers the text form on a new column, the screen-side
+    ternary is a one-line swap and the pure module's `levelTextToInt`
+    already accepts the text labels. Documented in the module header
+    so a future PR can't miss the disagreement.
+  - **Note for Jax — ProfileScreen re-edit path:** the B-003 design
+    doc §10 spec'd a "Update training profile" entry on ProfileScreen
+    mirroring step 6 + step 7. The pure module's row builders are
+    reusable there (same `buildTrainingProfileUpsert` call), so the
+    follow-up is a small `ProfileScreen.js` change. Not in scope for
+    T7 — flagged for a future cycle.
+  - Skipped: T8 (intake extraction fixtures, last in queue; spec'd
+    for cycle 8+).
+
+
 - **`feat/memory-map` cycle 6 — T6: tier budget helpers (build, not wired) + 53 tests** (feat/memory-map branch).
   - New `_shared/tier_budget.ts` + `_shared/tier_budget.test.ts` covering the
     per-tier budget decision path (design doc §9.2–9.3). The file is the

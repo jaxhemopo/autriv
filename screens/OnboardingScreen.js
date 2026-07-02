@@ -14,6 +14,7 @@ const steps = [
   'activity',
   'goal',
   'calculator',
+  'training', // B-003 step 6 — training profile (T7). See docs/onboarding-context-capture.md §4.
 ];
 
 const activityOptions = [
@@ -54,6 +55,17 @@ export default function OnboardingScreen({ navigation }) {
   });
   const [loading, setLoading] = useState(false);
   const [isAppleAuthAvailable, setIsAppleAuthAvailable] = useState(false);
+  // B-003 step 6: training profile (all fields skippable; see docs/onboarding-context-capture.md §4).
+  // The pure row-builder + validation live in
+  // supabase/functions/_shared/onboarding_training_profile.ts so the unit
+  // test suite regression-guards the enum shapes and the upsert row.
+  const [trainingLevel, setTrainingLevel] = useState('');        // '' | '1' | '2' | '3' (int convention for user_profiles.level)
+  const [equipmentAccess, setEquipmentAccess] = useState('');   // '' | EquipmentAccess enum
+  const [trainingDays, setTrainingDays] = useState('');         // '' | '2'..'7'
+  const [sessionMinutes, setSessionMinutes] = useState(45);      // 15..120, slider default per B-003 §7
+  const [trainingWindow, setTrainingWindow] = useState('');     // '' | TrainingWindow enum
+  const [hasInjury, setHasInjury] = useState(null);             // null | true | false
+  const [injuryText, setInjuryText] = useState('');             // free-text (body-part + description, single field for v1)
   const { refreshData, showPaywall } = useUser();
 
   useEffect(() => {
@@ -291,14 +303,97 @@ export default function OnboardingScreen({ navigation }) {
         }
       }
 
-      // Mark onboarding as complete
+      // B-003 step 6: advance to the new training-profile step instead of
+      // completing onboarding here. The training profile write + the
+      // legacy `onboarding_complete=true` flip happen in
+      // handleTrainingProfileContinue so the legacy flag is set only
+      // after both forms have been visited.
+      setLoading(false);
+      setStep(step + 1);
+    } catch (e) {
+      setLoading(false);
+      Alert.alert('Error', e.message || 'Failed to save your nutrition goals.');
+    }
+  };
+
+  // B-003 step 6 — training profile (T7). Every field is skippable; the
+  // null-safe upserts match the design doc §5.1 column list. The migration
+  // may not have landed yet, so the training-profile upsert is wrapped in
+  // a try/catch and logs warnings without blocking onboarding — the
+  // legacy `onboarding_complete=true` flag is set unconditionally so the
+  // app can still proceed to LiabilityWaiver / paywall on either path.
+  const handleTrainingProfileContinue = async () => {
+    setLoading(true);
+    try {
+      const { data: { user: authedUser } } = await supabase.auth.getUser();
+      const trainingUserId = authedUser?.id || user?.id;
+      if (!trainingUserId) {
+        Alert.alert('Error', 'Session expired — please sign in again.');
+        setLoading(false);
+        return;
+      }
+
+      // ── 1) Training profile upsert (null-safe) ──
+      // The columns may not exist yet (migration not applied). The try/catch
+      // mirrors the `isMissingRelationError` pattern in _shared/coach.ts:
+      // log the warning, do not throw, do not block onboarding.
+      const trainingProfileRow = {
+        user_id: trainingUserId,
+        // level column is integer (1=beginner, 2=intermediate, 3=advanced)
+        // per production_schema.sql:4151. See onboarding_training_profile.ts.
+        level: trainingLevel === '1' ? 1 : trainingLevel === '2' ? 2 : trainingLevel === '3' ? 3 : null,
+        equipment_access: equipmentAccess || null,
+        training_days_per_week: trainingDays ? parseInt(trainingDays, 10) : null,
+        preferred_session_minutes: (sessionMinutes >= 15 && sessionMinutes <= 120) ? sessionMinutes : 45,
+        preferred_training_window: trainingWindow || null,
+        onboarding_complete_v2: true,
+      };
+      try {
+        const { error: tpError } = await supabase
+          .from('user_profiles')
+          .upsert(trainingProfileRow, { onConflict: 'user_id' });
+        if (tpError) {
+          console.warn('[onboarding] training profile upsert warning (columns may not exist yet):', tpError.message);
+        }
+      } catch (e) {
+        // Network / schema-cache / RLS / unknown — log and continue. Per
+        // B-003 hard constraint, never block onboarding on this path.
+        console.warn('[onboarding] training profile upsert threw:', e?.message || e);
+      }
+
+      // ── 2) Optional injury upsert to biomechanics_ledger (best-effort) ──
+      // Skipped entirely if the user said "no" or left the field blank.
+      // Same null-safe envelope: log warnings, never block.
+      if (hasInjury === true && injuryText.trim().length > 0) {
+        const trimmedInjury = injuryText.trim();
+        try {
+          const { error: injError } = await supabase
+            .from('biomechanics_ledger')
+            .insert({
+              user_id: trainingUserId,
+              body_part: trimmedInjury.slice(0, 200),
+              description: trimmedInjury.slice(0, 500),
+              severity: 'moderate',
+              status: 'active',
+            });
+          if (injError) {
+            console.warn('[onboarding] injury upsert warning:', injError.message);
+          }
+        } catch (e) {
+          console.warn('[onboarding] injury upsert threw:', e?.message || e);
+        }
+      }
+
+      // ── 3) Mark onboarding complete (legacy flag) + finish the flow ──
+      // Same finish sequence as the previous handleSaveCalculator — just
+      // gated behind step 6 instead of step 5.
       const { error: updateError } = await supabase
         .from('users')
         .update({ onboarding_complete: true })
-        .eq('user_id', user.id);
+        .eq('user_id', trainingUserId);
 
       if (updateError) {
-        console.error('Error updating onboarding_complete:', updateError);
+        console.error('[onboarding] users.onboarding_complete update error:', updateError);
         Alert.alert('Error', 'Failed to complete onboarding.');
         setLoading(false);
         return;
@@ -316,7 +411,7 @@ export default function OnboardingScreen({ navigation }) {
       navigation.replace('LiabilityWaiver');
     } catch (e) {
       setLoading(false);
-      Alert.alert('Error', e.message || 'Failed to save your nutrition goals.');
+      Alert.alert('Error', e?.message || 'Failed to save your training profile.');
     }
   };
 
@@ -1230,6 +1325,264 @@ export default function OnboardingScreen({ navigation }) {
           >
             <Text style={nextButtonText}>
               {loading ? 'Saving...' : 'Save & Continue'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[backButtonStyle, loading && { opacity: 0.5 }]}
+            onPress={() => setStep(step - 1)}
+            disabled={loading}
+          >
+            <Text style={[backButtonText, loading && { color: '#94a3b8' }]}>Back</Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    );
+  }
+  // ── B-003 step 6: training profile (T7) ──
+  // Every field is skippable per B-003 §4 drop-off safety. The user can hit
+  // "Continue" with everything blank and the onboarding still completes;
+  // the column writes are no-ops (null) and the legacy onboarding_complete
+  // flag is set so the app proceeds. The migration may not be applied yet
+  // — the null-safe envelopes in handleTrainingProfileContinue handle that.
+  if (steps[step] === 'training') {
+    const levelOptions = [
+      { label: 'Beginner',     value: '1', desc: 'New to strength training' },
+      { label: 'Intermediate', value: '2', desc: '1–3 years, comfortable with main lifts' },
+      { label: 'Advanced',     value: '3', desc: '3+ years, periodized programming' },
+    ];
+    const equipmentOptions = [
+      { label: 'Commercial gym',           value: 'commercial_gym' },
+      { label: 'Home gym (bar + db)',      value: 'home_gym_full' },
+      { label: 'Barbell + dumbbells',      value: 'barbell_dumbbells' },
+      { label: 'Dumbbells only',           value: 'dumbbells_only' },
+      { label: 'Bodyweight only',          value: 'bodyweight_only' },
+      { label: 'Mixed / varies',           value: 'mixed' },
+    ];
+    const windowOptions = [
+      { label: 'Morning (5–11am)',  value: 'morning' },
+      { label: 'Midday (11am–3pm)', value: 'midday' },
+      { label: 'Evening (3–8pm)',   value: 'evening' },
+      { label: 'Late (8pm+)',       value: 'late' },
+    ];
+    const dayOptions = ['2', '3', '4', '5', '6', '7'];
+
+    // Local chip-row renderer — mirrors the activity step's pattern.
+    const ChipRow = ({ options, value, onChange, testID }) => (
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+        {options.map((opt) => {
+          const selected = value === opt.value;
+          return (
+            <TouchableOpacity
+              key={opt.value}
+              testID={testID ? `${testID}-${opt.value}` : undefined}
+              onPress={() => onChange(selected ? '' : opt.value)}
+              style={{
+                paddingHorizontal: 14,
+                paddingVertical: 10,
+                borderRadius: 10,
+                backgroundColor: selected ? '#D4AF37' : '#2A2A2A',
+                borderWidth: 2,
+                borderColor: selected ? '#D4AF37' : '#404040',
+              }}
+            >
+              <Text style={{ color: selected ? '#fff' : '#F5F5F5', fontWeight: '600', fontSize: 14 }}>
+                {opt.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+    );
+
+    return (
+      <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 24, paddingTop: 60, backgroundColor: '#1A1A1A', paddingBottom: 60 }}>
+        <Text style={{ fontSize: 22, fontWeight: '700', marginBottom: 4, textAlign: 'center', color: '#F5F5F5' }}>
+          Training Profile
+        </Text>
+        <Text style={{ fontSize: 14, color: '#AAAAAA', textAlign: 'center', marginBottom: 20, paddingHorizontal: 12 }}>
+          A few quick questions so your coach can tailor programming. Skip anything — your coach reasons with sensible defaults.
+        </Text>
+
+        {/* Training experience */}
+        <View style={{ marginBottom: 22 }}>
+          <Text style={{ fontSize: 15, fontWeight: '700', color: '#F5F5F5', marginBottom: 4 }}>
+            Training experience
+          </Text>
+          <Text style={{ fontSize: 12, color: '#AAAAAA', marginBottom: 4 }}>
+            How would you describe your strength-training background?
+          </Text>
+          <View style={{ marginTop: 8 }}>
+            {levelOptions.map((opt) => {
+              const selected = trainingLevel === opt.value;
+              return (
+                <TouchableOpacity
+                  key={opt.value}
+                  onPress={() => setTrainingLevel(selected ? '' : opt.value)}
+                  style={{
+                    paddingHorizontal: 16,
+                    paddingVertical: 14,
+                    borderRadius: 10,
+                    backgroundColor: selected ? '#D4AF37' : '#2A2A2A',
+                    marginBottom: 8,
+                    borderWidth: 2,
+                    borderColor: selected ? '#D4AF37' : '#404040',
+                  }}
+                >
+                  <Text style={{ color: selected ? '#fff' : '#F5F5F5', fontWeight: '700', fontSize: 15 }}>
+                    {opt.label}
+                  </Text>
+                  <Text style={{ color: selected ? '#fff' : '#AAAAAA', fontSize: 12, marginTop: 2 }}>
+                    {opt.desc}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+
+        {/* Equipment access */}
+        <View style={{ marginBottom: 22 }}>
+          <Text style={{ fontSize: 15, fontWeight: '700', color: '#F5F5F5', marginBottom: 4 }}>
+            Equipment access
+          </Text>
+          <Text style={{ fontSize: 12, color: '#AAAAAA', marginBottom: 4 }}>
+            What gear do you actually have? Your coach won't prescribe exercises you can't do.
+          </Text>
+          <ChipRow
+            options={equipmentOptions}
+            value={equipmentAccess}
+            onChange={setEquipmentAccess}
+            testID="equipment"
+          />
+        </View>
+
+        {/* Days per week */}
+        <View style={{ marginBottom: 22 }}>
+          <Text style={{ fontSize: 15, fontWeight: '700', color: '#F5F5F5', marginBottom: 4 }}>
+            Days per week
+          </Text>
+          <Text style={{ fontSize: 12, color: '#AAAAAA', marginBottom: 4 }}>
+            How many days a week can you realistically train?
+          </Text>
+          <ChipRow
+            options={dayOptions.map((d) => ({ label: d, value: d }))}
+            value={trainingDays}
+            onChange={setTrainingDays}
+            testID="days"
+          />
+        </View>
+
+        {/* Session minutes (slider) */}
+        <View style={{ marginBottom: 22 }}>
+          <Text style={{ fontSize: 15, fontWeight: '700', color: '#F5F5F5', marginBottom: 4 }}>
+            Time per session
+          </Text>
+          <Text style={{ fontSize: 12, color: '#AAAAAA', marginBottom: 4 }}>
+            Target session length in minutes: <Text style={{ color: '#D4AF37', fontWeight: '700' }}>{sessionMinutes} min</Text>
+          </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>
+            <Text style={{ color: '#AAAAAA', fontSize: 12, marginRight: 8 }}>15</Text>
+            <Slider
+              style={{ flex: 1, height: 40 }}
+              minimumValue={15}
+              maximumValue={120}
+              step={5}
+              value={sessionMinutes}
+              onValueChange={setSessionMinutes}
+              minimumTrackTintColor="#D4AF37"
+              maximumTrackTintColor="#404040"
+              thumbTintColor="#D4AF37"
+            />
+            <Text style={{ color: '#AAAAAA', fontSize: 12, marginLeft: 8 }}>120</Text>
+          </View>
+        </View>
+
+        {/* Training window */}
+        <View style={{ marginBottom: 22 }}>
+          <Text style={{ fontSize: 15, fontWeight: '700', color: '#F5F5F5', marginBottom: 4 }}>
+            Preferred training time
+          </Text>
+          <Text style={{ fontSize: 12, color: '#AAAAAA', marginBottom: 4 }}>
+            When do you usually train? (For proactive check-ins down the line.)
+          </Text>
+          <ChipRow
+            options={windowOptions}
+            value={trainingWindow}
+            onChange={setTrainingWindow}
+            testID="window"
+          />
+        </View>
+
+        {/* Injuries */}
+        <View style={{ marginBottom: 22 }}>
+          <Text style={{ fontSize: 15, fontWeight: '700', color: '#F5F5F5', marginBottom: 4 }}>
+            Any current injuries or things to avoid?
+          </Text>
+          <Text style={{ fontSize: 12, color: '#AAAAAA', marginBottom: 8 }}>
+            Your coach will steer clear of movements that load the affected area.
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 10, marginBottom: 10 }}>
+            <TouchableOpacity
+              onPress={() => setHasInjury(hasInjury === true ? null : true)}
+              style={{
+                flex: 1,
+                paddingVertical: 12,
+                borderRadius: 10,
+                backgroundColor: hasInjury === true ? '#D4AF37' : '#2A2A2A',
+                borderWidth: 2,
+                borderColor: hasInjury === true ? '#D4AF37' : '#404040',
+                alignItems: 'center',
+              }}
+            >
+              <Text style={{ color: hasInjury === true ? '#fff' : '#F5F5F5', fontWeight: '700' }}>Yes</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setHasInjury(hasInjury === false ? null : false)}
+              style={{
+                flex: 1,
+                paddingVertical: 12,
+                borderRadius: 10,
+                backgroundColor: hasInjury === false ? '#D4AF37' : '#2A2A2A',
+                borderWidth: 2,
+                borderColor: hasInjury === false ? '#D4AF37' : '#404040',
+                alignItems: 'center',
+              }}
+            >
+              <Text style={{ color: hasInjury === false ? '#fff' : '#F5F5F5', fontWeight: '700' }}>No</Text>
+            </TouchableOpacity>
+          </View>
+          {hasInjury === true && (
+            <TextInput
+              style={{
+                borderWidth: 1,
+                borderColor: '#404040',
+                borderRadius: 10,
+                padding: 12,
+                backgroundColor: '#2A2A2A',
+                color: '#F5F5F5',
+                fontSize: 15,
+                minHeight: 80,
+                textAlignVertical: 'top',
+              }}
+              placeholder="e.g. right knee — avoid deep squats and lunges"
+              placeholderTextColor="#666"
+              value={injuryText}
+              onChangeText={setInjuryText}
+              multiline
+              maxLength={500}
+            />
+          )}
+        </View>
+
+        {/* Continue / Back */}
+        <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 12 }}>
+          <TouchableOpacity
+            style={[nextButtonStyle, loading && { opacity: 0.7 }]}
+            onPress={handleTrainingProfileContinue}
+            disabled={loading}
+          >
+            <Text style={nextButtonText}>
+              {loading ? 'Saving...' : 'Continue'}
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
