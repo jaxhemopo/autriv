@@ -971,6 +971,274 @@ Deno.test("safety.computeSafetyHints - hyphen body_part variant 'Lower-Back' mat
 });
 
 // -----------------------------------------------------------------------------
+// M-007 cycle 35: residual hip / lower-back / elbow / shoulder keyword gaps.
+// hip: fire hydrant, donkey kick, frog pump — PT/rehab hip-loading movements
+// lower-back: pendlay, t bar, t-bar, seal row — spinal-demand row variants
+// elbow: skull crusher — singular-with-space variant of pre-existing skullcrusher
+// shoulder: viking press, bradford press, klokov press — OHP lever variants
+// -----------------------------------------------------------------------------
+
+Deno.test("safety.checkViolations - severe hip: now blocks fire hydrant / donkey kick / frog pump (M-007 cycle 35)", () => {
+  const result = checkViolations(
+    [
+      { name: "Fire Hydrant" },             // new keyword: fire hydrant
+      { name: "Banded Fire Hydrant" },      // new keyword: fire hydrant (substring)
+      { name: "Donkey Kicks" },             // new keyword: donkey kick
+      { name: "Banded Donkey Kicks" },      // new keyword: donkey kick (substring)
+      { name: "Frog Pump" },               // new keyword: frog pump
+      { name: "Reverse Frog Pump" },        // new keyword: frog pump (substring)
+      // Existing hip keywords still work
+      { name: "Hip Thrust" },
+      { name: "Glute Bridge" },
+      // Negative controls
+      { name: "Lat Pulldown" },
+      { name: "Bicep Curl" },
+    ],
+    [{ restriction_type: null, body_part: "Right Hip" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Fire Hydrant"));
+  assert(flagged.has("Banded Fire Hydrant"));
+  assert(flagged.has("Donkey Kicks"));
+  assert(flagged.has("Banded Donkey Kicks"));
+  assert(flagged.has("Frog Pump"));
+  assert(flagged.has("Reverse Frog Pump"));
+  assert(flagged.has("Hip Thrust"));
+  assert(flagged.has("Glute Bridge"));
+  assert(!flagged.has("Lat Pulldown"));
+  assert(!flagged.has("Bicep Curl"));
+  // total: 8 flagged (6 new + 2 existing), 2 safe
+  assertEquals(result.length, 8);
+});
+
+Deno.test("safety.checkViolations - new hip keywords don't fire on knee / shoulder / lower-back / elbow / groin injury (no cross-region leakage)", () => {
+  // Cycle 35 companion leakage guard for fire hydrant / donkey kick / frog pump.
+  const newHipExercises = [
+    { name: "Fire Hydrant" },
+    { name: "Donkey Kicks" },
+    { name: "Frog Pump" },
+  ];
+  const otherRegions = [
+    { body_part: "Right Knee", label: "knee" },
+    { body_part: "Right Shoulder", label: "shoulder" },
+    { body_part: "Lower Back", label: "lower-back" },
+    { body_part: "Left Elbow", label: "elbow" },
+    { body_part: "Right Groin", label: "groin" },
+  ];
+  for (const { body_part, label } of otherRegions) {
+    const res = checkViolations(newHipExercises, [{ restriction_type: null, body_part }]);
+    assertEquals(
+      res,
+      [],
+      `fire hydrant / donkey kick / frog pump must not fire on ${label} injury (body_part="${body_part}")`,
+    );
+  }
+});
+
+Deno.test("safety.checkViolations - severe lower-back: now blocks pendlay / t-bar row / seal row (M-007 cycle 35)", () => {
+  const result = checkViolations(
+    [
+      { name: "Pendlay Row" },             // new keyword: pendlay
+      { name: "Strict Pendlay Row" },       // new keyword: pendlay (substring)
+      { name: "T Bar Row" },               // new keyword: t bar
+      { name: "T-Bar Row" },               // new keyword: t-bar
+      { name: "Chest-Supported Seal Row" }, // new keyword: seal row
+      { name: "Dumbbell Seal Row" },        // new keyword: seal row (substring)
+      // Existing lower-back keywords still work
+      { name: "Deadlift" },
+      { name: "Good Morning" },
+      { name: "Rack Pull" },
+      { name: "Jefferson Curl" },
+      // Negative controls
+      { name: "Lat Pulldown" },
+      { name: "Bicep Curl" },
+    ],
+    [{ restriction_type: null, body_part: "Lower Back" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Pendlay Row"));
+  assert(flagged.has("Strict Pendlay Row"));
+  assert(flagged.has("T Bar Row"));
+  assert(flagged.has("T-Bar Row"));
+  assert(flagged.has("Chest-Supported Seal Row"));
+  assert(flagged.has("Dumbbell Seal Row"));
+  assert(flagged.has("Deadlift"));
+  assert(flagged.has("Good Morning"));
+  assert(flagged.has("Rack Pull"));
+  assert(flagged.has("Jefferson Curl"));
+  assert(!flagged.has("Lat Pulldown"));
+  assert(!flagged.has("Bicep Curl"));
+  // total: 10 flagged (6 new + 4 existing), 2 safe
+  assertEquals(result.length, 10);
+});
+
+Deno.test("safety.checkViolations - new lower-back keywords don't fire on knee / shoulder / elbow / groin injury (no cross-region leakage)", () => {
+  // Cycle 35 companion leakage guard for pendlay / t bar / t-bar / seal row.
+  const newLBExercises = [
+    { name: "Pendlay Row" },
+    { name: "T Bar Row" },
+    { name: "T-Bar Row" },
+    { name: "Seal Row" },
+  ];
+  const otherRegions = [
+    { body_part: "Right Knee", label: "knee" },
+    { body_part: "Right Shoulder", label: "shoulder" },
+    { body_part: "Left Elbow", label: "elbow" },
+    { body_part: "Right Groin", label: "groin" },
+  ];
+  for (const { body_part, label } of otherRegions) {
+    const res = checkViolations(newLBExercises, [{ restriction_type: null, body_part }]);
+    assertEquals(
+      res,
+      [],
+      `pendlay / t bar row / seal row must not fire on ${label} injury (body_part="${body_part}")`,
+    );
+  }
+});
+
+Deno.test("safety.checkViolations - severe elbow: now blocks skull crusher (M-007 cycle 35)", () => {
+  const result = checkViolations(
+    [
+      { name: "Skull Crusher" },            // new keyword: skull crusher (singular, with space)
+      { name: "EZ Bar Skull Crusher" },      // new keyword: skull crusher (substring)
+      // Existing elbow keywords still work (skullcrusher and skull crushers were already there)
+      { name: "Bicep Curl" },
+      { name: "Tricep Extension" },
+      { name: "Tricep Pushdown" },
+      // Negative controls
+      { name: "Lat Pulldown" },
+      { name: "Deadlift" },
+    ],
+    [{ restriction_type: null, body_part: "Left Elbow" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Skull Crusher"));
+  assert(flagged.has("EZ Bar Skull Crusher"));
+  assert(flagged.has("Bicep Curl"));
+  assert(flagged.has("Tricep Extension"));
+  assert(flagged.has("Tricep Pushdown"));
+  assert(!flagged.has("Lat Pulldown"));
+  assert(!flagged.has("Deadlift"));
+  // total: 5 flagged (2 new + 3 existing), 2 safe
+  assertEquals(result.length, 5);
+});
+
+Deno.test("safety.checkViolations - new elbow keyword (skull crusher) doesn't fire on knee / lower-back / shoulder injury (no cross-region leakage)", () => {
+  // Cycle 35 companion leakage guard for skull crusher (singular with space).
+  const newElbowExercises = [
+    { name: "Skull Crusher" },
+    { name: "EZ Bar Skull Crusher" },
+  ];
+  const otherRegions = [
+    { body_part: "Right Knee", label: "knee" },
+    { body_part: "Lower Back", label: "lower-back" },
+    { body_part: "Right Shoulder", label: "shoulder" },
+  ];
+  for (const { body_part, label } of otherRegions) {
+    const res = checkViolations(newElbowExercises, [{ restriction_type: null, body_part }]);
+    assertEquals(
+      res,
+      [],
+      `skull crusher (singular with space) must not fire on ${label} injury (body_part="${body_part}")`,
+    );
+  }
+});
+
+Deno.test("safety.checkViolations - severe shoulder: now blocks viking press / bradford press / klokov press (M-007 cycle 35)", () => {
+  const result = checkViolations(
+    [
+      { name: "Viking Press" },             // new keyword: viking press
+      { name: "Lever Viking Press" },         // new keyword: viking press (substring)
+      { name: "Bradford Press" },            // new keyword: bradford press
+      { name: "Rack Bradford Press" },        // new keyword: bradford press (substring)
+      { name: "Klokov Press" },             // new keyword: klokov press
+      { name: "Hybrid Klokov Press" },       // new keyword: klokov press (substring)
+      // Existing shoulder keywords still work
+      { name: "Overhead Press" },
+      { name: "Arnold Press" },
+      { name: "Z Press" },
+      // Negative controls
+      { name: "Lat Pulldown" },
+      { name: "Leg Extension" },
+    ],
+    [{ restriction_type: null, body_part: "Right Shoulder" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Viking Press"));
+  assert(flagged.has("Lever Viking Press"));
+  assert(flagged.has("Bradford Press"));
+  assert(flagged.has("Rack Bradford Press"));
+  assert(flagged.has("Klokov Press"));
+  assert(flagged.has("Hybrid Klokov Press"));
+  assert(flagged.has("Overhead Press"));
+  assert(flagged.has("Arnold Press"));
+  assert(flagged.has("Z Press"));
+  assert(!flagged.has("Lat Pulldown"));
+  assert(!flagged.has("Leg Extension"));
+  // total: 9 flagged (6 new + 3 existing), 2 safe
+  assertEquals(result.length, 9);
+});
+
+Deno.test("safety.checkViolations - new shoulder keywords: zero new leakage to knee / lower-back / groin, pre-existing 'press' cross-region overlap to elbow (M-007 cycle 35)", () => {
+  // Cycle 35 shoulder companion leakage guard for viking press / bradford press / klokov press.
+  //
+  // ELBOW: all three new shoulder keywords contain 'press', which is a
+  // pre-existing keyword in SEVERE_BODYPART_BANS.elbow (added in cycle 28).
+  // So the new shoulder keywords produce exactly THREE elbow violations:
+  // one each for Viking Press, Bradford Press, Klokov Press (each via the
+  // 'press' substring). This is correct pre-existing cross-region overlap
+  // — pressing motions ARE elbow-loading. The cycle 35 additions don't
+  // introduce any NEW substring overlap with the elbow list — the truly
+  // NEW shoulder substrings are 'viking', 'bradford', 'klokov', each
+  // followed by the pre-existing 'press' substring.
+  //
+  // KNEE / LOWER-BACK / GROIN: 'viking', 'bradford', 'klokov' contain no
+  // substring in any of those regional keyword lists, so the leakage
+  // guard is a strict zero-violation assertion on those regions.
+  const newShoulderExercises = [
+    { name: "Viking Press" },
+    { name: "Bradford Press" },
+    { name: "Klokov Press" },
+  ];
+  const strictRegions = [
+    { body_part: "Right Knee", label: "knee" },
+    { body_part: "Lower Back", label: "lower-back" },
+    { body_part: "Right Groin", label: "groin" },
+  ];
+  for (const { body_part, label } of strictRegions) {
+    const res = checkViolations(newShoulderExercises, [{ restriction_type: null, body_part }]);
+    assertEquals(
+      res,
+      [],
+      `viking/bradford/klokov must not fire on ${label} injury (zero substring overlap with ${label} list)`,
+    );
+  }
+  // Elbow: only the pre-existing 'press' cross-region trigger fires (3 times,
+  // once per new shoulder keyword). No new substring overlap introduced.
+  const elbowResult = checkViolations(newShoulderExercises, [
+    { restriction_type: null, body_part: "Left Elbow" },
+  ]);
+  const elbowFlagged = new Set(elbowResult.map((v) => v.exercise));
+  assert(
+    elbowFlagged.has("Viking Press"),
+    "'press' substring match fires pre-existing elbow cross-region for Viking Press",
+  );
+  assert(
+    elbowFlagged.has("Bradford Press"),
+    "'press' substring match fires pre-existing elbow cross-region for Bradford Press",
+  );
+  assert(
+    elbowFlagged.has("Klokov Press"),
+    "'press' substring match fires pre-existing elbow cross-region for Klokov Press",
+  );
+  assertEquals(
+    elbowResult.length,
+    3,
+    "exactly 3 pre-existing cross-region triggers fire on elbow, no new leaks from cycle 35 shoulder additions",
+  );
+});
+
+// -----------------------------------------------------------------------------
 // Cross-invariant: for any severeRows, checkViolations flags at least the
 // keywords computeSafetyHints lists. Catches drift between the two functions.
 // -----------------------------------------------------------------------------

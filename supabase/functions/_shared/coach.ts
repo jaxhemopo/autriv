@@ -59,13 +59,13 @@ export const SEVERE_BODYPART_BANS: Record<string, string[]> = {
   knee: ["squat", "lunge", "split squat", "leg extension", "leg press", "jump", "plyo", "box jump", "step-up", "step up", "sprint", "running", "run", "goblet squat", "goblet", "bulgarian", "pistol", "wall sit", "sled push", "sled drag"],
   quad: ["squat", "lunge", "split squat", "leg extension", "leg press", "step-up", "step up"],
   groin: ["adduction", "adductor", "lunge", "split squat", "lateral", "skater", "cossack", "sumo"],
-  hip: ["squat", "lunge", "deadlift", "hip thrust", "split squat", "glute bridge", "hip abduction", "clamshell"],
-  "lower back": ["deadlift", "rdl", "romanian", "good morning", "barbell row", "back squat", "front squat", "bent over", "bent-over", "rack pull", "back extension", "reverse hyper", "jefferson curl"],
-  "lower-back": ["deadlift", "rdl", "romanian", "good morning", "barbell row", "back squat", "front squat", "bent over", "bent-over", "rack pull", "back extension", "reverse hyper", "jefferson curl"],
+  hip: ["squat", "lunge", "deadlift", "hip thrust", "split squat", "glute bridge", "hip abduction", "clamshell", "fire hydrant", "donkey kick", "frog pump"],
+  "lower back": ["deadlift", "rdl", "romanian", "good morning", "barbell row", "back squat", "front squat", "bent over", "bent-over", "rack pull", "back extension", "reverse hyper", "jefferson curl", "pendlay", "t bar", "t-bar", "seal row"],
+  "lower-back": ["deadlift", "rdl", "romanian", "good morning", "barbell row", "back squat", "front squat", "bent over", "bent-over", "rack pull", "back extension", "reverse hyper", "jefferson curl", "pendlay", "t bar", "t-bar", "seal row"],
   spine: ["deadlift", "rdl", "romanian", "good morning", "barbell row", "back squat", "front squat", "overhead press"],
   rib: ["rotation", "russian twist", "woodchop", "wood chop", "side bend", "landmine"],
-  shoulder: ["overhead press", "ohp", "military press", "push press", "bench press", "incline press", "snatch", "jerk", "lateral raise", "pull-up", "pullup", "dip", "db press", "dumbbell press", "db bench", "dumbbell bench", "flat bench", "flat press", "upright row", "front raise", "rear delt", "barbell press", "arnold press", "cable press", "machine press", "chest press", "landmine press", "standing press", "seated press", "z press", "cuban press"],
-  elbow: ["curl", "extension", "press", "pull-up", "pullup", "chin-up", "dip", "skullcrusher", "skull crushers", "pushdown"],
+  shoulder: ["overhead press", "ohp", "military press", "push press", "bench press", "incline press", "snatch", "jerk", "lateral raise", "pull-up", "pullup", "dip", "db press", "dumbbell press", "db bench", "dumbbell bench", "flat bench", "flat press", "upright row", "front raise", "rear delt", "barbell press", "arnold press", "cable press", "machine press", "chest press", "landmine press", "standing press", "seated press", "z press", "cuban press", "viking press", "bradford press", "klokov press"],
+  elbow: ["curl", "extension", "press", "pull-up", "pullup", "chin-up", "dip", "skullcrusher", "skull crushers", "pushdown", "skull crusher"],
   wrist: ["curl", "press", "pull-up", "pullup", "front squat", "clean"],
 };
 
