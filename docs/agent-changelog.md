@@ -4,6 +4,102 @@ Newest first. Each entry is a change to the agent's **prompt, action protocol, o
 the reasoning. Read this first (then `agent-brief.md` for the full current source) to see deltas
 without re-reading everything. Hand-maintained as we iterate.
 
+- **`feat/memory-map` cycle 6 — T6: tier budget helpers (build, not wired) + 53 tests** (feat/memory-map branch).
+  - New `_shared/tier_budget.ts` + `_shared/tier_budget.test.ts` covering the
+    per-tier budget decision path (design doc §9.2–9.3). The file is the
+    unit-testable surface that the coach-chat wiring will compose next
+    cycle (per hard constraint #4, no enforcement wiring touches
+    coach-chat/index.ts in this cycle). Follows the `_shared/cost.ts` /
+    `_shared/safety.ts` / `_shared/exercise_state.ts` / `_shared/episodes.ts`
+    pattern: pure helpers, zero external imports, exhaustive offline test
+    suite under `deno test --no-config`.
+  - **Pure helpers (6 exported):**
+    - `shouldResetDay(row, today)` — day-rollover gate (true when
+      `last_reset_date !== today`; normalises full-ISO DB rows to
+      YYYY-MM-DD so a `2026-07-02T23:59:59.000Z` row doesn't fire a
+      spurious rollover)
+    - `shouldResetMonth(row, today)` — month-rollover gate (lexicographic
+      YYYY-MM compare; year rollover Dec→Jan covered)
+    - `applyUsageRollover(row, today)` — returns the post-rollover row
+      the wiring should write back BEFORE incrementing this turn's
+      counters (zeroes turns_today on day rollover, zeroes cost_month on
+      month rollover)
+    - `normalizeConfig(row)` — defensive coercion of a possibly-partial
+      tier-config row to free defaults (10/day, $0.50/mo, deepseek).
+      Missing/garbage fields fall back rather than brick the gate; a
+      `warning=true` flag lets the wiring log the drift.
+    - `decideBudgetAction(tierConfig, usageRow, today)` — the main
+      decision. Returns `BudgetDecision = {action, model, warning,
+      reason}`. Order is: date sanity → config coerce → apply rollovers
+      → daily cap check (inclusive) → cost cap check (inclusive) → ok.
+      'ok' and 'daily_capped' both use `tierConfig.model`; 'degrade'
+      uses `DEGRADED_MODEL` (Flash-Lite — design §9.3 step 3 routes a
+      premium-over-cost user to a cheap model with a trimmed packet).
+    - `incrementUsage(row, costUsd)` — post-decision writeback math:
+      `turns_today += 1`, `cost_month_usd += costUsd`. Cost rounded to
+      8 decimals (matches `_shared/cost.ts`) so the DB `numeric(8,4)`
+      column stays exact; negative/NaN/Infinity cost → 0 so a poisoned
+      upstream estimator cannot grant free turns.
+  - **Decision ladder (matches design §9.3 verbatim):**
+    - Under budget → `'ok'` (normal model, full packet)
+    - Daily turns hit → `'daily_capped'` (templated reply + upsell;
+      DB reads for cards/memory/list still work because they're separate
+      paths — coach stays useful)
+    - Monthly cost cap hit → `'degrade'` (route to Flash-Lite with tiers
+      0–2 only — coach stays USEFUL, not dead)
+    - Missing tier config / missing usage row → `'ok'` with
+      `warning=true` (refuse to block on bad data; log it instead).
+      Rationale: refusing the turn because of a bad clock would be a
+      much worse failure mode than letting the user through.
+  - **Exported constants** (single source of truth for the regression
+    suite and any future wiring): `DEFAULT_DAILY_TURNS=10`,
+    `DEFAULT_MONTHLY_COST_CAP_USD=0.5`, `DEFAULT_MODEL='deepseek'`,
+    `DEGRADED_MODEL='gemini-2.5-flash-lite'`, `FREE_DAILY_TURNS=10`,
+    `FREE_MONTHLY_COST_CAP_USD=0.5`, `PREMIUM_DAILY_TURNS=60`,
+    `PREMIUM_MONTHLY_COST_CAP_USD=5.0`.
+  - **Exported types:** `BudgetAction = 'ok' | 'daily_capped' | 'degrade'`,
+    `CoachTierConfig`, `UsageLimitsRow`, `BudgetDecision`.
+  - **Tests:** 53 in `tier_budget.test.ts` (pure-only, zero permissions,
+    no `--allow-net` / `--allow-env`). Coverage: cap-1/cap/cap+1
+    boundaries (both daily and monthly), day + month rollover (including
+    Dec→Jan year boundary), full-ISO timestamp normalisation, garbage
+    config rows (null / partial / NaN / negative / empty string),
+    garbage usage rows (negative turns, NaN cost, Infinity cost, garbage
+    last_reset_date), bad-today fallback to ok+warning, end-to-end
+    full-cycle (decide → ok → increment → repeat until cap; month
+    rollover recovers a degraded user). 4 full-cycle tests exercise
+    the wiring pattern verbatim: `applyUsageRollover` → `decide` →
+    `incrementUsage` (in that order).
+  - **Full suite:** 560/562 — same 2 pre-existing `prompt_budget` /
+    `prompt_integrity` failures needing `--allow-read` on the reserved
+    `coach-chat/index.ts`. Tier budget adds 53 net-new tests.
+  - **Files NOT touched** (per hard constraints): `coach-chat/index.ts`
+    (reserved), `_shared/memory.ts` + `_shared/demo_match.ts` (strong-
+    model-owned), `supabase/migrations/*` (Jax-owned). NOT wired
+    (no call site from coach-chat yet — the helpers are the
+    unit-testable surface that a future cycle will compose into
+    coach-chat, per hard constraint #4).
+  - **Note for Jax — wiring landing site:** the natural place to invoke
+    `decideBudgetAction` is the existing per-call guard in
+    `coach-chat/index.ts` (right after the packet is assembled, before
+    the model call). The wiring pattern is:
+    ```ts
+    const row  = applyUsageRollover(usageRow ?? {}, today);
+    const dec  = decideBudgetAction(tierConfig, row, today);
+    if (dec.warning) console.warn("tier_budget", dec.reason);
+    if (dec.action === 'daily_capped') return json({ reply: TEMPLATE, cards: packet.today_cards }, 200);
+    const model = dec.model; // 'deepseek' or DEGRADED_MODEL
+    const result = await callModel(...);
+    const next = incrementUsage(row, result.costUsd);
+    await supabase.from("usage_limits").update(next).eq("user_id", userId);
+    ```
+    That wiring is reserved (per hard constraint #4) and needs Jax's
+    sign-off. The pure helpers are designed to compose with the existing
+    fire-and-forget economics — `decide` is sync, `incrementUsage` is
+    sync, the only async is the writeback (same shape as the
+    `coach_usage_log` insert that's already in coach-chat).
+  - Skipped: T7–T8 (not reached this cycle).
+
 - **`feat/memory-map` cycle 5 — T5: episode writer (build, not wired) + 58 tests** (feat/memory-map branch).
   - New `_shared/episodes.ts` + `_shared/episodes.test.ts` covering the agent_episodes
     lazy-write path (design doc §5). The file is the unit-testable surface that the

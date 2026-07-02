@@ -409,3 +409,42 @@ this cycle's diff)
 - `prompt_budget.test.ts` / `prompt_integrity.test.ts` — need `--allow-read` to inspect `coach-chat/index.ts` (a reserved file). These were failing before T1; the full `deno test --no-config` run shows 507/509.
 
 **Next cycle:** resume at T6 (tier budget helpers, design doc §9.2–9.3).
+
+---
+
+## 2026-07-02 — Cycle 6 (T6: tier budget helpers)
+
+**Files added:**
+- `_shared/tier_budget.ts` — pure budget-decision helpers (6 exports: shouldResetDay, shouldResetMonth, applyUsageRollover, normalizeConfig, decideBudgetAction, incrementUsage + 8 exported constants)
+- `_shared/tier_budget.test.ts` — 53 tests (boundary + integration + defensive)
+
+**Key decisions made:**
+
+1. **Pure module, no enforcement wiring:** per hard constraint #4 + the brief's "No enforcement wiring into coach-chat" rule, this cycle ships the decision function + accumulator math only. The wiring that calls these (read usage row → decide → call model → writeback increment) is reserved for a future cycle once Jax signs off. The wiring pattern is documented in the changelog so the next cycle (or a Jax-supervised cycle) can compose cleanly.
+
+2. **Degradation ladder order:** daily cap is checked BEFORE cost cap. Rationale: daily cap is the cheaper-to-detect condition (integer compare vs floating-point USD compare), and a user who's already capped today doesn't need a cost check — they're not spending more today either way. A real test (`daily cap takes precedence over cost cap check`) regression-guards this order so a future PR can't swap the branches and silently route a daily-capped free user to Flash-Lite.
+
+3. **Inclusive cap semantics:** at-cap counts as capped (≥, not >). A user at exactly `daily_turns` is denied the next turn. A user at exactly `monthly_cost_cap_usd` is degraded on the next turn. The decision happens BEFORE the increment lands (the wiring reads → decides → calls model → increments → writebacks), so the row state at decision-time reflects all PREVIOUS turns, not the current one. This matches the brief's "cap-1, cap, cap+1" boundary requirements.
+
+4. **`month_anchor` lexicographic compare:** month rollover is detected by comparing the YYYY-MM prefix of `month_anchor` against the YYYY-MM prefix of `today`. Lexicographic == chronological for ISO-format dates, no Date constructor needed. Year rollover (Dec → Jan) works for free. Full-ISO timestamps on the anchor normalise to YYYY-MM via `slice(0, 10)`.
+
+5. **`last_reset_date` full-ISO normalise:** the day rollover compare was originally tripping on full-ISO timestamps from the DB (`2026-07-02T23:59:59.000Z` vs `2026-07-02`). Fixed by slicing both sides to YYYY-MM-DD before the `!==` compare. Covered by a regression test so the normalise can't be removed without a test failure.
+
+6. **`normalizeConfig` never bricks the gate:** a null/partial/garbage tier-config row falls back to free defaults (10/day, $0.50/mo, deepseek) with `warning=true`. Rationale documented in the function: refusing the turn because of a bad config would be a much worse failure mode than letting a free user through with default ceilings. The `warning` flag lets the wiring `console.warn` the drift so it shows up in telemetry. Same shape for missing `usageRow` (synthesised empty row).
+
+7. **`incrementUsage` cost rounding:** rounds the SUM (not just the input) to 8 decimals. Float addition can drift (0.10 + 0.0123 = 0.11230000000000001) and the DB column is `numeric(8,4)`. Rounding the sum once means the accumulator stays exact across hundreds of calls; rounding only the input would let drift accumulate.
+
+8. **Defensive clamps on `incrementUsage`:** negative/NaN/Infinity cost → 0 (a poisoned upstream estimator cannot grant the user extra turns by producing a negative cost, and cannot inflate the accumulator with garbage). The turn counter still increments even on 0/garbage cost — the call happened, the budget reflects it.
+
+9. **Pure gate composition:** the decision function composes `shouldResetDay` + `shouldResetMonth` (date-rollover) → daily cap check → monthly cost check → ok. Each step has its own reason string so a `console.warn(dec.reason)` can pinpoint which signal fired (`daily_capped:10/10` vs `degrade:0.5000/0.5000` vs `invalid_today_falling_back_to_ok`).
+
+10. **Constants as single source of truth:** `DEFAULT_DAILY_TURNS`, `FREE_DAILY_TURNS`, `PREMIUM_DAILY_TURNS`, `DEFAULT_MONTHLY_COST_CAP_USD`, `FREE_MONTHLY_COST_CAP_USD`, `PREMIUM_MONTHLY_COST_CAP_USD`, `DEFAULT_MODEL`, `DEGRADED_MODEL` are exported so the regression suite and any future wiring read from the same numbers (mirrors `_shared/episodes.ts`'s `EPISODE_*_MAX` pattern).
+
+11. **Full-cycle tests mirror the wiring pattern:** 4 integration tests exercise `applyUsageRollover` → `decide` → `incrementUsage` in the exact order the wiring will compose them. The fresh-user, 10-turn-cap, $0.50-degrade, and month-rollover-recovers-degraded tests give us regression coverage that the helpers compose correctly without needing to wire them into coach-chat.
+
+12. **`BudgetAction` exhaustiveness guard:** a final test (`BudgetAction type is exactly the three values`) asserts the type literal has exactly three distinct values — guards against a future PR adding a fourth (`'throttle'`, `'circuit_breaker'`) without updating the decision function's exhaustive branches.
+
+**Pre-existing failures (not from this cycle):**
+- `prompt_budget.test.ts` / `prompt_integrity.test.ts` — need `--allow-read` to inspect `coach-chat/index.ts` (a reserved file). These were failing before T1; the full `deno test --no-config` run now shows 560/562.
+
+**Next cycle:** resume at T7 (onboarding step 6 form, B-003 §4–5).
