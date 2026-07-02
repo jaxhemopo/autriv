@@ -3,6 +3,161 @@
 Newest first. Per-cycle log of Titan's memory-map implementation work. Each entry
 covers: what was done, decisions made, trade-offs, and what to pick up next cycle.
 
+## 2026-07-03 — Cycle 8 — feat/memory-map branch
+
+**Branch:** `feat/memory-map` (continued from cycle 7)
+**Tickets done:** T8 (complete, committed — NOT wired, NOT deployed) — the last
+in the queue. All T1–T8 tickets are now DONE.
+**Tickets skipped:** none
+**Test suite:** 711/711 with `--allow-read` (77 net-new this cycle; same 2 known
+`prompt_budget` / `prompt_integrity` failures still resolve with `--allow-read`)
+
+---
+
+### T8 — Intake extraction fixtures (spec-eval) + parser + 77 tests ✅ DONE
+
+**Spec:** `docs/onboarding-context-capture.md` §4 (step 7 conversational intake) +
+§9 (eval rubric); design doc §8 (onboarding upgrade path).
+
+**Files committed:**
+- `supabase/functions/_shared/intake.ts` — pure module (342 LoC): prompt builder,
+  defensive parser, row validators, normalisation primitives, write-path splitter
+- `supabase/functions/_shared/intake_fixtures.ts` — 28 hand-curated utterances
+  with expected extracts and canonical model_response_json (621 LoC)
+- `supabase/functions/_shared/intake.test.ts` — 77 tests (736 LoC)
+
+**The spec-eval-first pattern (why this matters):**
+The brief explicit instruction was "Build the fixture set FIRST (≥20 utterances),
+then the extraction prompt + parser in `_shared/intake.ts` following
+`demo_match.ts` conventions, tested against the fixtures." Building fixtures
+first means the parser's "correctness" is defined by what we MEAN by extraction
+(not what an LLM happens to output). Hand-curated expected outputs encode
+explicit category landing decisions ("rugby season ends October" → `schedule`,
+not a hypothetical `sport_calendar`; "bad right knee" → both dislike list AND
+constraint memory, capturing WHAT and WHY). Model-generated fixtures would let
+the model define its own pass criteria — the very thing we're evaluating.
+
+**Coverage of the fixture set (28 utterances across 10 shape categories):**
+- Pure dislikes (3) — single + multi dislike; dislikes with injury-shaped why
+- Pure motivation (3) — deadline-anchored (4-month wedding), soft health
+  (feel stronger), sport-anchored (Hyrox in Nov)
+- Schedule / lifestyle (2) — night-shift worker; parent of young kids
+- Equipment (2) — home gym detail; travelling worker hotel-gym-only
+- Constraint / injury (2) — bad knee avoiding deep movement; cleared lower-
+  back with durable avoid
+- Sport / history (2) — rugby with season window; ex-triathlete
+- Multi-fact utterances (4) — the realistic case: each utterance threads 3–5
+  orthogonal facts (I15 lands 6 expected rows from one utterance)
+- Empty / skip / one-word (3) — "skip", "no", "" (the B-003 drop-off safety
+  rule relies on these returning zero rows)
+- Out-of-scope noise (3) — chit-chat, one-word non-answer, deferral
+- Edge cases (4) — preference pairs, dietary identity, equipment-avoidance,
+  intrinsic motivation without deadline
+
+**Pass rate: 28/28 fixtures (100%) on parser-level eval**, well above the
+brief's 90% floor. The aggregate test enforces the 90% gate so a future PR
+that loosens expectations trips an immediate fail with the failing ID in the
+error message.
+
+**Key design decisions:**
+
+1. **Pure module boundary.** Only imports from sibling `_shared/` pure
+   modules (memory.ts + decision_parse.ts, both of which have zero external
+   imports themselves). Mirrors the `demo_match.ts` / `cost.ts` convention.
+   Validated by an introspective test that asserts the imported symbols
+   survive into the test runtime.
+
+2. **Three-destination output schema.** The parser returns a single
+   `IntakeParseResult` carrying `movement_dislikes: string[]`,
+   `motivation_text: string | null`, and `memories: IntakeMemoryRow[]`.
+   `buildIntakeWrites` is a thin pass-through split with defensive copies
+   so the future coach-chat wiring can mutate the writes without bleeding
+   into the parsed result. Caller-side copy semantics are tested.
+
+3. **Garbage tolerance throughout.** Per the brief's hard constraint #5
+   (additive only, null-safe always), the parser must handle:
+     - non-string / empty input → `{ok:false, error}` (the model returned
+       garbage; the caller can decide to retry or skip the write)
+     - partial schema (some keys missing) → all three destinations get
+       safe defaults (`[]` / `null` / `[]`); a missing key is NOT a parse
+       failure
+     - oversize inputs (motivation_text > 500 chars, content > 200 chars)
+       → clamped at the column ceiling, NOT rejected
+     - oversize arrays (>MAX) → capped silently; extras dropped
+     - invalid memory rows (bad category, empty content, non-object) →
+       dropped silently; one bad row doesn't poison the rest
+     - markdown fences (Flash-Lite / Gemini JSON-mode quirk) → stripped
+       both ends before parsing
+   All tested explicitly.
+
+4. **`null` ≠ `0` on salience.** `normalizeSalience(null)` returns
+   `INTAKE_DEFAULT_SALIENCE=3`; `normalizeSalience(0)` returns
+   `INTAKE_MIN_SALIENCE=1`. The garbage-detection branch runs BEFORE the
+   numeric coercion (`Number(null) === 0` would otherwise conflate the two).
+   The salience ladder: 4 for dislikes / motivation-with-deadline / hard
+   preferences; 3 for durable schedule / equipment / soft motivation; 2 for
+   low-urgency history. Per design §3.
+
+5. **`sport_calendar` folded into `schedule`.** Design §11 lists
+   `sport_calendar` as an open question for the 7-value CHECK list; not yet
+   a valid category in the live `agent_coach_memories` migration. Fixtures
+   I06 / I13 / I15 fold sport-window facts ("Hyrox competition in
+   November", "rugby season ends October") into the existing `schedule`
+   category — that's the safe landing. If Jax expands the CHECK later, the
+   parser's `isValidMemoryCategory` already accepts the new value; the
+   change is one fixture edit. Documented inline at every usage.
+
+6. **Markdown-fence strip layered above `safeParseDecision`.** The existing
+   `safeParseDecision` (decision_parse.ts) has a fence-strip bug where the
+   leading `\`\`\`` is matched as the trailing fence on a properly fenced
+   response (only one `\`\`\`` end gets stripped, corrupting the JSON). The
+   intake parser adds its own fence-strip layer that handles BOTH ends
+   before calling `safeParseDecision`. Not editing `decision_parse.ts`
+   (out of scope for this cycle; its test suite stays green with the
+   single-fence handling for the use cases it was designed for).
+
+7. **Privacy guard baked into the system prompt.** "Do NOT infer health,
+   relationships, body composition, or anything the athlete didn't share.
+   If a category isn't in the utterance, OMIT it." Tested by the
+   out-of-scope-noise fixtures (I22 / I23 / I24): "nice weather today",
+   "lol", "I'll think about it" all return zero rows.
+
+8. **Salience defaults: 4 / 3 / 2 / 1 hierarchy.** The system prompt
+   instructs the model on the salience ladder; the parser clamps to
+   [1, 5] defensively. A model that emits "salience: 7" or
+   "salience: 'high'" still produces a row — just clamped to the ceiling
+   or default. The brief's "parser-level pass rate ≥90%" is the contract,
+   and the per-row tests pin the clamp behavior so future regressions
+   surface.
+
+**Files NOT touched (per hard constraints):**
+- `coach-chat/index.ts` (reserved)
+- `_shared/memory.ts` + `_shared/demo_match.ts` (strong-model-owned)
+- `supabase/migrations/*` (Jax-owned)
+NOT wired (no call site yet — the next cycle will compose
+`callIntakeModel(... parseIntakeResponse)` into coach-chat with the
+step-7 utterance from the React Native screen). NOT deployed.
+
+**Pre-existing failures (not from this cycle):**
+None new. Same 2 known `prompt_budget.test.ts` / `prompt_integrity.test.ts`
+failures without `--allow-read` — known issue, unrelated to T8, passes
+with the documented test command.
+
+**Tree state:** 711/711 green, 0 failed.
+
+**Next cycle:** T1–T8 are all DONE. The ticket queue is empty. Possible
+follow-ups (all require Jax sign-off or new brief):
+- Wire `callIntakeModel` + `parseIntakeResponse` + `buildIntakeWrites` into
+  coach-chat (reserved file) — needs Jax approval per hard constraint #4.
+- Add step 7 conversational intake to `screens/OnboardingScreen.js`
+  (small UI change; the parser is ready).
+- Decide on `sport_calendar` / `travel` as memory categories (design §11
+  open question).
+- Build the model-in-the-loop eval (Jax-supervised run; out of scope for
+  autonomous cycles).
+
+---
+
 ## 2026-07-02 — Cycle 7 — feat/memory-map branch
 
 **Branch:** `feat/memory-map` (continued from cycle 6)

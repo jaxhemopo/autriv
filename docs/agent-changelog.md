@@ -4,6 +4,162 @@ Newest first. Each entry is a change to the agent's **prompt, action protocol, o
 the reasoning. Read this first (then `agent-brief.md` for the full current source) to see deltas
 without re-reading everything. Hand-maintained as we iterate.
 
+- **`feat/memory-map` cycle 8 — T8: intake extraction fixtures (spec-eval) + parser + 77 tests**
+  (feat/memory-map branch).
+  - **Spec-eval-first per the T8 brief.** Fixture set built FIRST (28 hand-curated
+    utterances → expected extracted rows + canonical model_response_json), then the
+    pure parser + prompt-builder in `_shared/intake.ts`, then tests against the
+    fixtures. **28/28 fixtures pass** on the parser-level eval — 100%, well above
+    the brief's 90% floor. The aggregate test enforces the 90% gate so any future
+    fixture regression trips an immediate fail with the failing ID + reason in
+    the error message.
+  - **New `_shared/intake.ts`** — pure module, zero external deps. Follows the
+    `demo_match.ts` / `cost.ts` / `safety.ts` / `decision_parse.ts` convention
+    (only sibling `_shared/` pure modules imported: `memory.ts` + `decision_parse.ts`,
+    both pure themselves). Mirrors the spec of record in docs/onboarding-context-
+    capture.md §4 (step 7 question) + §9 (eval rubric).
+  - **Pure API (10 exported functions + 8 constants):**
+    - `buildIntakePrompt(utterance)` — Flash-Lite system+user prompt. System
+      message names all 7 categories, the 500/200 ceilings twice (defensive),
+      and the privacy guard ("do NOT infer health, relationships, body
+      composition"). Output is JSON-only (no prose, no markdown fence).
+    - `parseIntakeResponse(raw)` — defensive parser. Strips markdown fences
+      (Flash-Lite / Gemini quirk), then `safeParseDecision` + repair, then
+      schema-level validation across three destinations:
+        - `movement_dislikes: string[]` — canonicalised, deduped, capped at
+          `INTAKE_MAX_MOVEMENT_DISLIKES=12`
+        - `motivation_text: string | null` — trimmed, clamped at
+          `MOTIVATION_TEXT_MAX=500`, null on empty
+        - `memories: IntakeMemoryRow[]` — validated, capped at
+          `INTAKE_MAX_MEMORIES=6`, source='onboarding' stamped
+      Returns `{ok:true, result}` / `{ok:false, error}` envelope (matches
+      `decision_parse.ts:ParseResult<T>`).
+    - `validateIntakeMemory(row)` / `validateMovementDislike(v)` — per-row
+      validators; reject bad category / empty content / non-object rows.
+    - `buildIntakeWrites(result)` — pass-through split into the three write
+      destinations the future coach-chat wiring composes; defensive copies so
+      caller mutation doesn't bleed back into the parsed result.
+    - Exported normalisation primitives (`normalizeMovementDislike`,
+      `normalizeMotivationText`, `normalizeSalience`) — direct test access
+      without parsing through the full pipeline.
+    - Garbage policy: `null` / `undefined` / empty string / `NaN` / `Infinity`
+      on salience → `INTAKE_DEFAULT_SALIENCE=3`; out-of-range numerics → clamped
+      at [1, 5]; `null` / `undefined` / non-array fields → `[]` / `null` (the
+      model can land partial schemas without aborting the parse).
+  - **New `_shared/intake_fixtures.ts`** — the fixture set (zero imports).
+    28 utterances across 10 shape categories:
+    - Pure dislikes (3): single dislike, dislike + injury-shaped why, dislike
+      with body-part context
+    - Pure motivation (3): deadline-anchored ("wedding in 4 months"), soft
+      health ("feel stronger, sleep better"), sport-anchored ("Hyrox in
+      November")
+    - Schedule / lifestyle (2): night-shift worker, parent of young kids
+    - Equipment (2): home gym with full gear list, travelling worker with
+      hotel-only weeks
+    - Constraint / injury (2): bad knee avoiding deep movement, cleared
+      lower-back with durable avoid
+    - Sport / history (2): rugby with season window, ex-triathlete
+    - Multi-fact utterances (4) — the realistic case: each utterance threads
+      3-5 facts across motivation + schedule + equipment + constraints +
+      preferences
+    - Empty / skip / one-word (3): "skip", "no", ""
+    - Out-of-scope noise (3): chit-chat ("nice weather today"), one-word
+      non-answer ("lol"), deferral ("I'll think about it")
+    - Edge cases (4): preference pairs (love/hate), dietary identity
+      ("vegetarian for ethical reasons"), equipment-as-avoidance ("refuses
+      machines"), intrinsic motivation without deadline
+    Each fixture carries a `note:` field pinning what edge it locks in.
+    Helpers: `findIntakeFixture(id)`, `allIntakeFixtureIds()`,
+    `intakeFixtureCount()`, `INTAKE_FIXTURE_MIN_COUNT=20`.
+  - **Design §8 alignment:** the row split (movement_dislikes + motivation_text +
+    `agent_coach_memories` rows) matches the design doc's spec. Categories come
+    from `_shared/memory.ts:MEMORY_CATEGORIES` (the 7-value CHECK). Salience
+    defaults: 4 for dislikes / motivation-with-deadline / hard preferences; 3
+    for durable schedule / equipment / soft motivation; 2 for low-urgency
+    history.
+  - **Tests: 77 in `intake.test.ts`** — pure-only, zero permissions, no
+    `--allow-net` / `--allow-env` / `--allow-read`. Coverage:
+    - Fixture-set sanity (4): minimum count gate (≥20), uniqueness, JSON parse,
+      valid-category guard
+    - ≥90% aggregate pass-rate gate (enforces the brief's contract)
+    - 28 per-fixture individual tests so a CI log points at exactly which
+      utterance regressed
+    - 6 zero-row fixture tests pinning the skip/no/empty/noise/deferral
+      contract that the B-003 drop-off safety rule relies on
+    - Normalisation primitives: trim, lowercase, whitespace collapse,
+      500/200/60-char clamps, salience bounds, garbage coercion
+    - Row validators: accept/reject matrix for category validity, content
+      emptiness, salience clamping
+    - Parser error paths: non-string / empty / bad JSON / non-object /
+      non-array fields / missing keys
+    - Parser happy path: full schema, dedupe-after-normalise, drop-invalid-
+      silently, caps enforcement, markdown fence strip, motivation clamp
+    - Prompt shape: non-empty system+user, utterance verbatim in user,
+      all 7 categories named, schema keys explicit, 500/200 ceilings twice
+    - Writes pass-through identity + defensive copies
+    - Schema-sanity: zero external imports guard (intake.ts only imports from
+      `_shared/memory.ts` + `_shared/decision_parse.ts`, both pure),
+      documented export surface
+  - **Full suite:** 711/711 — T7 was 613/615 (the 2 known `prompt_budget` /
+    `prompt_integrity` failures need `--allow-read` and pass with it). T8
+    adds 77 net new (28 fixtures × individual test + aggregate gate + the
+    per-feature tests); remaining growth across other modules.
+  - **Files NOT touched** (per hard constraints): `coach-chat/index.ts`
+    (reserved), `_shared/memory.ts` + `_shared/demo_match.ts` (strong-model-
+    owned), `supabase/migrations/*` (Jax-owned). NOT wired (no call site yet —
+    the next cycle will compose `callIntakeModel(... parseIntakeResponse)`
+    into coach-chat with the step-7 utterance from the React Native screen).
+    NOT deployed.
+  - **Escalation to Jax — `sport_calendar` is a design-§11 open question, not
+    yet a valid category:** the design doc's §11 lists `sport_calendar` as a
+    possible 8th category for memory (`CHECK (lifestyle | schedule | ... |
+    sport_calendar)`) but the live `agent_coach_memories` migration's CHECK
+    only allows the original 7. Fixtures I06 / I13 / I15 fold "Hyrox
+    competition in November" / "rugby season ends October" into the
+    existing `schedule` category — that's the safest landing against the
+    current schema. If Jax adds `sport_calendar` (or `travel`) to the CHECK
+    later, the parser already accepts those categories via the same
+    `isValidMemoryCategory` export; the change is one fixture edit + a
+    migration follow-up. Documented inline in `intake_fixtures.ts` and
+    flagged in the docs/README of the fixtures file.
+  - **Note for Jax — wiring landing site:** the natural place to compose the
+    intake parser is right after step 7's model call returns. The wiring
+    pattern (mirrors `llmResolveAliases` shape in coach-chat.ts):
+    ```ts
+    const raw = await callIntakeModel(buildIntakePrompt(utterance), apiKey);
+    const parsed = parseIntakeResponse(raw);
+    if (!parsed.ok) { console.warn("intake", parsed.error); return; }
+    const writes = buildIntakeWrites(parsed.result);
+    await Promise.allSettled([
+      writes.motivation_text !== null || writes.movement_dislikes.length > 0
+        ? supabase.from("user_profiles").update({
+            motivation_text: writes.motivation_text,
+            movement_dislikes: writes.movement_dislikes,
+          }).eq("user_id", userId)
+        : Promise.resolve(null),
+      ...writes.memories.map((m) =>
+        supabase.from("agent_coach_memories").insert({
+          user_id: userId,
+          category: m.category,
+          content: m.content,
+          salience: m.salience,
+          source: "onboarding",
+        })),
+    ]);
+    ```
+    The write path is reserved (per hard constraint #4) and needs Jax's sign-
+    off. The pure helpers are designed to compose with the existing packet
+    projection — `writes.memories` rows have the same `category + content`
+    shape `assembleContextPacket` already projects for the `memories` block
+    (cycle 3).
+  - **Note for Jax — React Native change for step 7:** the spec's step-7
+    conversational intake needs a small `screens/OnboardingScreen.js`
+    addition. The intake screen sends one short text utterance (or hit
+    "Skip"), then the coach-chat call site composes the parser + writes.
+    Out of scope for T8 (parser-only, no wiring); flagged for a future cycle.
+  - Skipped: nothing — T8 was the last queued ticket. All eight T1–T8 tickets
+    are now DONE.
+
 - **`feat/memory-map` cycle 7 — T7: onboarding step 6 form (B-003) + 53 tests** (feat/memory-map branch).
   - **New step 6 in `screens/OnboardingScreen.js`** — training profile form
     per docs/onboarding-context-capture.md §4. Six form sections, all
