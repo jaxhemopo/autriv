@@ -52,6 +52,47 @@ log; committed; done.
 
 ---
 
+## 2026-07-03 — Cycle 17 — feat/memory-map branch
+
+**Branch:** `feat/memory-map` (unchanged — no code diff this cycle, idle cycle
+per cycle 12 policy)
+**Tickets done:** none — queue is still drained; no new brief / sign-off /
+stand-down arrived
+**Tickets skipped:** all eight (T1–T8 done in cycles 1–8; brief has no new
+tickets; cycles 9–16 were all idle documentation cycles per cycle 12 policy)
+**Test suite:** re-verified this cycle with `deno test --no-config --allow-read
+supabase/functions/_shared/*.test.ts` — **711 passed / 0 failed** (the 2
+previously-seen `prompt_budget` / `prompt_integrity` failures are pre-existing
+and need `--allow-read` to inspect the reserved `coach-chat/index.ts`; both
+pass under that flag, as expected)
+
+---
+
+### Idle cycle — no action taken
+
+Per cycle 12's idle policy (re-stated by cycles 13–16): "if none of (1), (2),
+or (3) arrive before the next cron firing, the cycle will be a single 'queue
+still drained, no action taken' commit (no escalation re-statement, no
+Telegram notification) and Titan will remain idle."
+
+Cycle 17 is that idle cycle. No escalation re-stated, no Telegram notification.
+Branch stays green (711/711). Titan remains idle pending new instructions
+from Jax.
+
+**Observation (not action):** same untracked-file situation as cycle 16 — the
+M-series migration files, the two strong-model-owned `_shared/` modules, and
+the three new docs are still present but not in git's object store. Out of
+scope for an idle cycle; not added to any commit.
+
+**What this cycle DID:** appended this entry to the changelog and engineering
+log; committed; done.
+
+**Files committed this cycle (one commit):**
+- `docs/agent-changelog.md` — appended minimal cycle 17 entry (~2 lines)
+- `autriv-improvement/ENGINEERING_LOG.md` — appended cycle 17 entry (this block)
+
+---
+
 ## 2026-07-03 — Cycle 13 — feat/memory-map branch
 
 **Branch:** `feat/memory-map` (unchanged — no code diff this cycle, idle cycle

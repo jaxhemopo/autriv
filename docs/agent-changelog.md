@@ -6,6 +6,8 @@ without re-reading everything. Hand-maintained as we iterate.
 
 - **`feat/memory-map` cycle 16 — queue still drained, no action taken** (idle cycle per cycle 12 policy; cycles 13, 14, and 15 were also idle per the same policy). Branch stays green. Re-verified the working tree with `deno test --no-config --allow-read supabase/functions/_shared/*.test.ts` — **711 passed / 0 failed**. No new brief / sign-off / stand-down arrived. Titan remains idle pending new instructions from Jax.
 
+- **`feat/memory-map` cycle 17 — queue still drained, no action taken** (idle cycle per cycle 12 policy; cycles 13, 14, 15, and 16 were also idle per the same policy). Branch stays green. Re-verified the working tree with `deno test --no-config --allow-read supabase/functions/_shared/*.test.ts` — **711 passed / 0 failed**. No new brief / sign-off / stand-down arrived. Titan remains idle pending new instructions from Jax.
+
 - **`feat/memory-map` cycle 15 — queue still drained, no action taken** (idle cycle per cycle 12 policy; cycles 13 and 14 were also idle per the same policy). Branch stays green. No new brief / sign-off / stand-down arrived since cycle 12's standing-down escalation. Titan remains idle pending new instructions.
 
 - **`feat/memory-map` cycle 14 — queue still drained, no action taken** (idle cycle per cycle 12 policy; cycle 13 was also idle per the same policy). Branch stays green. No new brief / sign-off / stand-down arrived since cycle 12's standing-down escalation. Titan remains idle pending new instructions.
