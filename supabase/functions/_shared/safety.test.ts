@@ -433,6 +433,86 @@ Deno.test("safety.checkViolations - new shoulder keywords don't fire on knee inj
   assertEquals(result, []);
 });
 
+// -----------------------------------------------------------------------------
+// M-007 part 4 mitigation: standing/seated/z/cuban compound-prefix press family
+// -----------------------------------------------------------------------------
+
+Deno.test("safety.checkViolations - severe shoulder: now blocks standing / seated / z / cuban press (M-007 part 4)", () => {
+  // M-007 part 4 mitigation: cycle 28 closes the remaining realistic
+  // compound-prefix press gaps. The four new keywords catch the most-trafficked
+  // shoulder-loading press variants that previously slipped past the substring
+  // matcher:
+  //
+  //   "standing press" catches Standing Press, Standing Overhead Press (covers
+  //                       the position-prefix family); also catches the bare
+  //                       "Standing Press" archetype that has no other banned
+  //                       substring match.
+  //   "seated press"   catches Seated Press, Seated DB Press (the "seated" prefix
+  //                      isn't matched by db press / arnold press / cable press
+  //                      alone because of the leading word — but the canonical
+  //                      Seated DB Press IS caught by "db press" already).
+  //                      The new keyword specifically targets bare "Seated Press".
+  //   "z press"        catches Z Press, Alternating Z Press, Single-Arm Z Press
+  //                      (a popular strict-press variation in serious training —
+  //                      knees-up seated overhead press with no back support).
+  //   "cuban press"    catches Cuban Press (external rotation + press, common
+  //                      in PT/rehab — distinctly shoulder-loading, no other
+  //                      keyword catches it).
+  //
+  // Negative controls confirm the keywords don't false-positive on cross-region
+  // exercises: Standing Leg Press / Seated Calf Raise / Calf Raise all pass
+  // because intervening words (leg, calf) block the "standing press" / "seated
+  // press" substring match; Zercher Squat is unaffected by "z press".
+  const severe = [{ restriction_type: null, body_part: "Left Shoulder" }];
+  const result = checkViolations(
+    [
+      { name: "Standing Press" },
+      { name: "Seated Press" },
+      { name: "Z Press" },
+      { name: "Cuban Press" },
+      // Negative controls — none should be flagged
+      { name: "Standing Leg Press" },
+      { name: "Seated Calf Raise" },
+      { name: "Calf Raise" },
+      { name: "Zercher Squat" },
+      { name: "Bicep Curl" },
+    ],
+    severe,
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Standing Press"));
+  assert(flagged.has("Seated Press"));
+  assert(flagged.has("Z Press"));
+  assert(flagged.has("Cuban Press"));
+  assert(!flagged.has("Standing Leg Press"));
+  assert(!flagged.has("Seated Calf Raise"));
+  assert(!flagged.has("Calf Raise"));
+  assert(!flagged.has("Zercher Squat"));
+  assert(!flagged.has("Bicep Curl"));
+  assertEquals(result.length, 4);
+});
+
+Deno.test("safety.checkViolations - new M-007 part 4 shoulder keywords don't fire on knee injury (no cross-region leakage)", () => {
+  // Companion leakage guard for the cycle 28 additions. Mirrors the M-007
+  // part 2 / part 3 guard pattern. The four new shoulder keywords must NOT
+  // leak onto a knee injury - a knee-injured athlete should still be able to
+  // do Standing Press / Z Press / etc. if their shoulder is healthy. The
+  // substring matcher only fires when both body_part contains the region AND
+  // exercise contains a banned keyword, so this is a structural no-op, but
+  // the regression guard documents the invariant for future cycles.
+  const severe = [{ restriction_type: null, body_part: "Right Knee" }];
+  const result = checkViolations(
+    [
+      { name: "Standing Press" },
+      { name: "Seated Press" },
+      { name: "Z Press" },
+      { name: "Cuban Press" },
+    ],
+    severe,
+  );
+  assertEquals(result, []);
+});
+
 Deno.test("safety.checkViolations - new knee keywords don't fire on shoulder injury (no cross-region leakage)", () => {
   const severe = [{ restriction_type: null, body_part: "Right Shoulder" }];
   const result = checkViolations(

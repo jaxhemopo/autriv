@@ -590,6 +590,58 @@ Deno.test("checkViolations - new shoulder keywords don't fire on knee injury (no
 });
 
 // -----------------------------------------------------------------------------
+// M-007 part 4 mitigation: standing/seated/z/cuban compound-prefix press family
+// -----------------------------------------------------------------------------
+
+Deno.test("checkViolations - severe shoulder injury: now blocks standing / seated / z / cuban press (M-007 part 4)", () => {
+  // M-007 part 4 mitigation: cycle 28 closes the remaining realistic
+  // compound-prefix press gaps (mirrors safety.test.ts, dual-source drift
+  // guard per M-016). The four new keywords catch the most-trafficked
+  // shoulder-loading press variants that previously slipped past the substring
+  // matcher. Negative controls confirm no false-positives on cross-region
+  // exercises.
+  const result = checkViolations(
+    [
+      { name: "Standing Press" },
+      { name: "Seated Press" },
+      { name: "Z Press" },
+      { name: "Cuban Press" },
+      { name: "Standing Leg Press" }, // safe
+      { name: "Seated Calf Raise" }, // safe
+      { name: "Calf Raise" }, // safe
+      { name: "Zercher Squat" }, // safe
+      { name: "Bicep Curl" }, // safe
+    ],
+    [{ restriction_type: null, body_part: "Left Shoulder" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Standing Press"));
+  assert(flagged.has("Seated Press"));
+  assert(flagged.has("Z Press"));
+  assert(flagged.has("Cuban Press"));
+  assert(!flagged.has("Standing Leg Press"));
+  assert(!flagged.has("Seated Calf Raise"));
+  assert(!flagged.has("Calf Raise"));
+  assert(!flagged.has("Zercher Squat"));
+  assert(!flagged.has("Bicep Curl"));
+  assertEquals(result.length, 4);
+});
+
+Deno.test("checkViolations - new M-007 part 4 shoulder keywords don't fire on knee injury (no cross-region leakage)", () => {
+  // Companion leakage guard for the cycle 28 additions (mirrors safety.test.ts).
+  const result = checkViolations(
+    [
+      { name: "Standing Press" },
+      { name: "Seated Press" },
+      { name: "Z Press" },
+      { name: "Cuban Press" },
+    ],
+    [{ restriction_type: null, body_part: "Right Knee" }],
+  );
+  assertEquals(result, []);
+});
+
+// -----------------------------------------------------------------------------
 
 Deno.test("computeSafetyHints - empty severe rows => empty hints", () => {
   assertEquals(computeSafetyHints([]), []);
