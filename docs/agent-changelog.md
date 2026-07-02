@@ -4,6 +4,8 @@ Newest first. Each entry is a change to the agent's **prompt, action protocol, o
 the reasoning. Read this first (then `agent-brief.md` for the full current source) to see deltas
 without re-reading everything. Hand-maintained as we iterate.
 
+- **`feat/memory-map` cycle 13 — queue still drained, no action taken** (idle cycle per cycle 12 policy; no new brief / sign-off / stand-down arrived). Branch stays green. Titan remains idle pending new instructions.
+
 - **`feat/memory-map` cycle 12 — queue still drained for FOURTH cycle: T1–T8 complete, STANDING DOWN pending new brief / sign-off / explicit stand-down** (feat/memory-map branch).
   - **State is unchanged from cycle 11** (and cycles 9 and 10 before that). No
     new tickets in `docs/titan-brief-memory-map.md`, no new migrations landed
