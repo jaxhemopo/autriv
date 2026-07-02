@@ -4,6 +4,7 @@
 // so the backstop is enforced identically everywhere.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { projectMemoriesForPacket, rankMemoriesForPacket } from "./memory.ts";
 
 // deno-lint-ignore no-explicit-any
 export type Supa = ReturnType<typeof createClient<any>>;
@@ -98,6 +99,35 @@ export interface TrainingProfile {
   onboarding_complete_v2: boolean;
 }
 
+// Per-design-doc §7 packet ceilings. Exported so prompt_budget.test.ts can
+// use the SAME constant the projection uses (single source of truth — drift
+// guard for the per-block regression test).
+export const MEMORY_PACKET_CAP = 12;          // design §3
+export const EXERCISE_STATE_PACKET_CAP = 12;  // design §4
+export const EPISODE_SUMMARY_MAX = 600;       // design §5 (week rows)
+export const EPISODE_OUTLOOK_MAX = 300;       // design §5 (week rows)
+
+// One row of agent_exercise_state projected for the packet (design §4).
+// `last` / `prev` / `best` are jsonb so the type is `unknown`; the writer
+// keeps the canonical {top_weight, reps, felt, date} shape but the projector
+// is shape-tolerant so a future field addition never breaks the packet.
+export interface ExerciseStateRow {
+  name: string;
+  last: unknown;
+  prev: unknown;
+  best: unknown;
+  sessions: number;
+}
+
+// One row of agent_episodes projected for the packet (design §5).
+// week rows include `outlook` (intent for the next period); month rows do not
+// (a month rollup has no forward-looking intent at the same granularity).
+export interface EpisodeBlock {
+  period: string;       // YYYY-MM-DD..YYYY-MM-DD (week) or YYYY-MM (month)
+  summary: string;
+  outlook?: string;     // week rows only; absent for month
+}
+
 export interface ContextPacket {
   profile: Record<string, unknown> | null;
   injuries: Record<string, unknown>[];
@@ -114,6 +144,14 @@ export interface ContextPacket {
   // When populated, ~30-60 tokens. Coach-prompt rule (future cycle) can branch on null
   // to surface a "fill in your training profile" banner (see design doc §6).
   training_profile: TrainingProfile | null;
+  // ── Memory map (design doc §3–5, T3) ──
+  // Three additive blocks. Every DB read is wrapped in a table-missing fallback
+  // so the packet survives BEFORE the migration lands. When the new tables
+  // don't exist yet, these default to [] / null and the prompt sees no change.
+  memories: { category: string; content: string }[];            // ≤12, tier 1
+  exercise_state: ExerciseStateRow[];                            // ≤12, tier 2
+  last_week: EpisodeBlock | null;                                // tier 3
+  last_month: EpisodeBlock | null;                               // tier 3
 }
 
 // Proactive safety hint: tells the model which exercise keywords are hard-banned
@@ -212,6 +250,141 @@ export function assembleTrainingProfile(
     motivation_text,
     onboarding_complete_v2,
   };
+}
+
+// ── Memory-map packet projection (design doc §3–5, T3) ─────────────────────
+// Pure helpers for the three new packet blocks. DB I/O stays in
+// assembleContextPacket (so the helpers are zero-import pure modules, same
+// pattern as cost.ts / safety.ts). Every helper is shape-tolerant: garbage
+// rows are dropped, not thrown — the packet must survive DB schema drift.
+
+// Detect "table / relation does not exist" errors from PostgREST so the
+// packet reader can collapse the block to its default. Pure: takes the error
+// object and returns a boolean. Testable in isolation; no Supabase dep.
+export function isMissingRelationError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: unknown; message?: unknown };
+  // Postgres SQLSTATE 42P01 = undefined_table. Supabase JS surfaces it directly.
+  if (e.code === "42P01") return true;
+  // PostgREST's own code for a schema-cache miss on a table reference.
+  if (e.code === "PGRST204") return true;
+  // Belt-and-suspenders: the Postgres message is the most reliable signal across
+  // Supabase JS versions (some wrap the code, some wrap the message only).
+  const msg = typeof e.message === "string" ? e.message.toLowerCase() : "";
+  if (msg.includes("does not exist") && (msg.includes("relation") || msg.includes("table") || msg.includes("column"))) return true;
+  return false;
+}
+
+// Memories packet block (design §3). Thin wrapper around rankMemoriesForPacket
+// + projectMemoriesForPacket from _shared/memory.ts — Titan imports and tests
+// those but does not edit them (strong-model-owned prompt logic). Defensive
+// against garbage rows / non-array input: rankMemoriesForPacket already filters
+// active + string content, so anything weird drops naturally.
+export function assembleMemoriesBlock(
+  rows: unknown,
+  todayIso: string,
+): { category: string; content: string }[] {
+  if (!Array.isArray(rows)) return [];
+  // rankMemoriesForPacket accepts unknown content but its type is MemoryRow[];
+  // we cast through unknown because the DB row shape is wider (raw timestamp
+  // strings, etc.) — the ranker is shape-tolerant by design.
+  const ranked = rankMemoriesForPacket(
+    rows.filter((r): r is Record<string, unknown> => !!r && typeof r === "object") as never,
+    todayIso,
+  );
+  return projectMemoriesForPacket(ranked);
+}
+
+// Exercise-state packet block (design §4). Pure: sort by last_seen_date desc,
+// cap at EXERCISE_STATE_PACKET_CAP, project to packet shape. Defensive against
+// null/garbage rows — non-objects, missing canonical_id, bad last_seen_date
+// are all filtered or coerced. Tested against worst-case populated input.
+export function assembleExerciseStateBlock(
+  rows: unknown,
+  cap: number = EXERCISE_STATE_PACKET_CAP,
+): ExerciseStateRow[] {
+  if (!Array.isArray(rows) || cap <= 0) return [];
+
+  // Filter to shape-valid rows: must be an object with at least a string-ish
+  // display_name (canonical_id can come back null on a degenerate row).
+  const valid = rows.filter((r): r is Record<string, unknown> => {
+    return !!r && typeof r === "object" && typeof (r as { display_name?: unknown }).display_name === "string";
+  });
+
+  // Sort key: last_seen_date desc. Unparseable / missing dates go last so
+  // they never crowd out real recency.
+  const ts = (d: unknown): number => {
+    if (typeof d !== "string") return Number.NEGATIVE_INFINITY;
+    const t = Date.parse(d);
+    return Number.isNaN(t) ? Number.NEGATIVE_INFINITY : t;
+  };
+
+  const sorted = [...valid].sort((a, b) => ts(b.last_seen_date) - ts(a.last_seen_date));
+
+  return sorted.slice(0, cap).map((r) => {
+    const name = String(r.display_name ?? "").slice(0, 200);
+    const sessionsRaw = (r as { sessions_count?: unknown }).sessions_count;
+    const sessions = Number.isFinite(Number(sessionsRaw)) && Number(sessionsRaw) >= 0
+      ? Math.floor(Number(sessionsRaw))
+      : 0;
+    return {
+      name,
+      last: (r as { last_logged?: unknown }).last_logged ?? null,
+      prev: (r as { prev_logged?: unknown }).prev_logged ?? null,
+      best: (r as { best_logged?: unknown }).best_logged ?? null,
+      sessions,
+    };
+  });
+}
+
+// Episode row shaper (design §5). Single-row -> packet block. Pure.
+// `row` may be the most-recent episode row (full shape), or null/garbage.
+// `periodType` must be 'week' or 'month' — controls whether outlook is
+// included and the period label format.
+export function assembleEpisodeBlock(
+  row: unknown,
+  periodType: "week" | "month",
+): EpisodeBlock | null {
+  if (!row || typeof row !== "object") return null;
+  const r = row as Record<string, unknown>;
+  const summary = typeof r.summary === "string" ? r.summary : "";
+  if (!summary) return null;
+  const periodStart = typeof r.period_start === "string" ? r.period_start.slice(0, 10) : "";
+  const periodEnd = typeof r.period_end === "string" ? r.period_end.slice(0, 10) : "";
+  const period = periodType === "month" && periodStart
+    ? periodStart.slice(0, 7)  // "YYYY-MM"
+    : (periodStart && periodEnd ? `${periodStart}..${periodEnd}` : periodStart);
+
+  const block: EpisodeBlock = { period, summary: summary.slice(0, EPISODE_SUMMARY_MAX) };
+  if (periodType === "week") {
+    const outlook = typeof r.outlook === "string" ? r.outlook : "";
+    block.outlook = outlook.slice(0, EPISODE_OUTLOOK_MAX);
+  }
+  return block;
+}
+
+// Pick the most recent episode row matching `periodType` from a list of rows.
+// Defensive: empty/null rows => null; multiple matches => most recent
+// (highest period_start lexically — YYYY-MM-DD sorts correctly as a string).
+export function pickEpisodeByPeriod(
+  rows: unknown,
+  periodType: "week" | "month",
+): Record<string, unknown> | null {
+  if (!Array.isArray(rows)) return null;
+  let best: Record<string, unknown> | null = null;
+  let bestStart = "";
+  for (const r of rows) {
+    if (!r || typeof r !== "object") continue;
+    const rr = r as Record<string, unknown>;
+    if (rr.period_type !== periodType) continue;
+    const start = typeof rr.period_start === "string" ? rr.period_start : "";
+    if (!start) continue;
+    if (start > bestStart) {
+      bestStart = start;
+      best = rr;
+    }
+  }
+  return best;
 }
 
 // Read user_profiles with a defensive fallback. Prefers the extended column set
@@ -579,6 +752,85 @@ export async function assembleContextPacket(
     weekly_avg_adherence: weeklyAdherence,
   };
 
+  // ── Memory map blocks (design doc §3–5, T3) ──
+  // Every read is wrapped in a table-missing fallback so the packet survives
+  // BEFORE the migration lands (deploy-order edge case: edge function deployed
+  // before supabase/migrations/ ships the new tables). On ANY error the block
+  // collapses to its default ([] / null). Real errors still surface via the
+  // console.warn below so the regression harness and prod telemetry can spot
+  // repeated failures — the packet just doesn't lose the rest of its rows.
+
+  // Tier 1: memories (≤12 by salience + last_affirmed_at desc, with read-time decay).
+  // Over-fetch 2x to allow the ranker to re-sort after effectiveSalience applies
+  // the 120-day decay (a high-salience but stale row may rank below a fresher
+  // medium-salience row once decay is applied — design §3).
+  const memoriesRead = await supabase
+    .from("agent_coach_memories")
+    .select("id, category, content, salience, status, last_affirmed_at")
+    .eq("user_id", userId)
+    .eq("status", "active")
+    .order("salience", { ascending: false })
+    .order("last_affirmed_at", { ascending: false })
+    .limit(MEMORY_PACKET_CAP * 2);
+  const memories: { category: string; content: string }[] =
+    memoriesRead.error
+      ? (isMissingRelationError(memoriesRead.error)
+          ? []
+          : (console.warn("[packet] memories read failed:", memoriesRead.error?.message ?? memoriesRead.error), []))
+      : assembleMemoriesBlock(memoriesRead.data ?? [], date);
+
+  // Tier 2: exercise state (≤12 by last_seen_date desc). Order+limit at the DB
+  // so the projector never has to sort a large set; the projector still
+  // defends against garbage dates because last_seen_date is nullable in the
+  // schema (draft_02_agent_exercise_state.sql).
+  const exerciseStateRead = await supabase
+    .from("agent_exercise_state")
+    .select("display_name, last_logged, prev_logged, best_logged, sessions_count, last_seen_date")
+    .eq("user_id", userId)
+    .order("last_seen_date", { ascending: false })
+    .limit(EXERCISE_STATE_PACKET_CAP);
+  const exercise_state: ExerciseStateRow[] =
+    exerciseStateRead.error
+      ? (isMissingRelationError(exerciseStateRead.error)
+          ? []
+          : (console.warn("[packet] exercise_state read failed:", exerciseStateRead.error?.message ?? exerciseStateRead.error), []))
+      : assembleExerciseStateBlock(exerciseStateRead.data ?? []);
+
+  // Tier 3: episodes — two independent single-row queries (latest week + latest
+  // month). One combined query would be more efficient but introduces ambiguity
+  // around how many of each period_type to fetch when a user's history skews
+  // heavily week-only or month-only. Two limit-1 queries are simpler, smaller,
+  // and have a fully-deterministic "most recent" semantics.
+  const lastWeekRead = await supabase
+    .from("agent_episodes")
+    .select("period_type, period_start, period_end, summary, outlook")
+    .eq("user_id", userId)
+    .eq("period_type", "week")
+    .order("period_start", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const last_week: EpisodeBlock | null =
+    lastWeekRead.error
+      ? (isMissingRelationError(lastWeekRead.error)
+          ? null
+          : (console.warn("[packet] last_week read failed:", lastWeekRead.error?.message ?? lastWeekRead.error), null))
+      : assembleEpisodeBlock(lastWeekRead.data, "week");
+
+  const lastMonthRead = await supabase
+    .from("agent_episodes")
+    .select("period_type, period_start, period_end, summary")
+    .eq("user_id", userId)
+    .eq("period_type", "month")
+    .order("period_start", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const last_month: EpisodeBlock | null =
+    lastMonthRead.error
+      ? (isMissingRelationError(lastMonthRead.error)
+          ? null
+          : (console.warn("[packet] last_month read failed:", lastMonthRead.error?.message ?? lastMonthRead.error), null))
+      : assembleEpisodeBlock(lastMonthRead.data, "month");
+
   return {
     profile: profile ?? null,
     injuries: injuries ?? [],
@@ -592,6 +844,10 @@ export async function assembleContextPacket(
     nutrition_summary,
     safety_hints,
     training_profile,
+    memories,
+    exercise_state,
+    last_week,
+    last_month,
   };
 }
 
