@@ -4,6 +4,8 @@ Newest first. Each entry is a change to the agent's **prompt, action protocol, o
 the reasoning. Read this first (then `agent-brief.md` for the full current source) to see deltas
 without re-reading everything. Hand-maintained as we iterate.
 
+- **`feat/memory-map` cycle 15 — queue still drained, no action taken** (idle cycle per cycle 12 policy; cycles 13 and 14 were also idle per the same policy). Branch stays green. No new brief / sign-off / stand-down arrived since cycle 12's standing-down escalation. Titan remains idle pending new instructions.
+
 - **`feat/memory-map` cycle 14 — queue still drained, no action taken** (idle cycle per cycle 12 policy; cycle 13 was also idle per the same policy). Branch stays green. No new brief / sign-off / stand-down arrived since cycle 12's standing-down escalation. Titan remains idle pending new instructions.
 
 - **`feat/memory-map` cycle 13 — queue still drained, no action taken** (idle cycle per cycle 12 policy; no new brief / sign-off / stand-down arrived). Branch stays green. Titan remains idle pending new instructions.
