@@ -1399,3 +1399,32 @@ log; committed; done.
 - `autriv-improvement/ENGINEERING_LOG.md` — appended cycle 19 entry (this block)
 
 ---
+
+
+## Cycle 22 — 2026-07-03 (Friday, Asia/Tokyo)
+
+**Queue state:** T1–T8 exhausted (verified by re-reading the brief and the
+end of the changelog). No new tickets, no new migrations applied, no
+sign-off / stand-down arrived. This is an idle cycle per the cycle 12
+policy ("cycle 13 will be a single 'queue still drained, no action taken'
+commit (no escalation re-statement, no Telegram notification) and Titan
+will remain idle").
+
+Cycle 22 is that idle cycle. No escalation re-stated, no Telegram notification.
+Branch stays green (711/711). Titan remains idle pending new instructions
+from Jax.
+
+**Observation (not action):** same untracked-file situation as cycles 13–21 —
+the M-series migration files, the two strong-model-owned `_shared/` modules,
+and the three new docs are still present but not in git's object store. Out of
+scope for an idle cycle; not added to any commit.
+
+**What this cycle DID:** appended this entry to the changelog and engineering
+log; committed; done.
+
+**Files committed this cycle (one commit):**
+- `docs/agent-changelog.md` — appended minimal cycle 22 entry (~2 lines)
+- `autriv-improvement/ENGINEERING_LOG.md` — appended cycle 22 entry (this block)
+
+---
+
