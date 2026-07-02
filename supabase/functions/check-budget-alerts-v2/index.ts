@@ -1,4 +1,5 @@
 // check-budget-alerts-v2 — M-020 wiring: v2 wrapper around the MV-first RPC
+//                            + M-028 closure: v1/v2 row-count divergence logging
 //
 // Admin tool: fires idempotent per-user weekly budget alerts via the
 // MV-first RPC and returns the current alert state for the rolling
@@ -9,6 +10,32 @@
 // v1 continues to call fire_weekly_budget_alerts (live aggregation). v2
 // calls fire_weekly_budget_alerts_v2 (MV-first with fallback). The two
 // are byte-for-byte identical except for the RPC name; v1 is untouched.
+//
+// M-028 — v1/v2 row-count divergence logging:
+//   After firing v2, this function ALSO fires v1 (in a try/catch so a v1
+//   error never breaks the v2 response) and logs a single comparison line:
+//
+//     [check-budget-alerts-v2] v1_count=X v2_count=Y divergence=Z
+//
+//   where Z = v2_count - v1_count (signed; positive = v2 sees more users
+//   over the threshold than v1, negative = fewer). The two counts are
+//   also surfaced in the JSON response under `v1_count` + `v2_count` +
+//   `divergence`. This makes divergence visible in Supabase logs (and in
+//   any caller parsing the response) the moment Jackson flips the
+//   canonical firing function from v1 to v2, without needing a separate
+//   A/B test cycle.
+//
+//   Why parallel v1 call is safe:
+//     - Both v1 and v2 RPCs are idempotent (ON CONFLICT DO NOTHING on
+//       the (user_id, week_start) PK), so calling both is safe — the
+//       second call sees all rows already inserted by the first.
+//     - v1 only ever inserts MISSING rows (the PK prevents duplicate
+//       inserts), so re-firing v1 is a no-op once v2's set is complete.
+//     - v1's count tracks "live aggregation" — same semantics as today.
+//     - Doubles the RPC cost per call on the v2 path; acceptable because
+//       the v2 path is admin-only and called at most a few times per
+//       week. If Jackson ever fires v2 in a tight loop, the cost is
+//       still bounded by the RPC's index lookup speed (~ms per call).
 //
 // Why a separate function (not a refactor of v1):
 //   Hard constraint: "never remove or refactor existing production code
@@ -95,8 +122,41 @@ serve(async (req) => {
     const weekStart = alerts[0]?.week_start
       ?? new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
+    // M-028: also fire v1 in parallel and compare row counts. v1 errors
+    // must NOT break the v2 response — the v2 alerts above are the
+    // authoritative payload; divergence is observational only.
+    let v1Count: number | null = null;
+    let v1Error: string | null = null;
+    try {
+      const { data: v1Rows, error: v1RpcError } = await supabase.rpc(
+        "fire_weekly_budget_alerts",
+        { p_threshold_tokens: threshold },
+      );
+      if (v1RpcError) {
+        v1Error = v1RpcError.message;
+        console.warn(
+          `[check-budget-alerts-v2] v1 RPC error (non-fatal): ${v1RpcError.message}`,
+        );
+      } else {
+        v1Count = (v1Rows ?? []).length;
+      }
+    } catch (e) {
+      v1Error = (e as Error)?.message ?? "unknown";
+      console.warn(
+        `[check-budget-alerts-v2] v1 unexpected error (non-fatal): ${v1Error}`,
+      );
+    }
+
+    const v2Count = alerts.length;
+    const divergence = v1Count === null ? null : v2Count - v1Count;
+
+    // Single comparison line — grep-friendly. Format:
+    //   v1_count=X v2_count=Y divergence=Z
+    // where Z is signed (v2 - v1); "NA" when v1 was unavailable.
+    const divergenceLabel = divergence === null ? "NA" : String(divergence);
+    const v1CountLabel = v1Count === null ? "ERROR" : String(v1Count);
     console.log(
-      `[check-budget-alerts-v2] threshold=${threshold} week_start=${weekStart} count=${alerts.length} (MV-first; fallback when MV empty)`,
+      `[check-budget-alerts-v2] threshold=${threshold} week_start=${weekStart} v1_count=${v1CountLabel} v2_count=${v2Count} divergence=${divergenceLabel} (MV-first; fallback when MV empty)`,
     );
 
     return json(
@@ -105,6 +165,12 @@ serve(async (req) => {
         week_start: weekStart,
         alerts,
         count: alerts.length,
+        // M-028: surface the divergence so JSON-parsing callers (Jackson's
+        // dashboard, future A/B tooling) can read it without scraping logs.
+        v1_count: v1Count,
+        v2_count: v2Count,
+        divergence,
+        v1_error: v1Error,
       },
       200,
     );
