@@ -642,6 +642,169 @@ Deno.test("checkViolations - new M-007 part 4 shoulder keywords don't fire on kn
 });
 
 // -----------------------------------------------------------------------------
+// M-007 cycle 33 mirror: knee / lower-back / elbow keyword expansion
+// Mirrors safety.test.ts cycle 33 additions (dual-source drift guard per M-016).
+// Added: knee (wall sit, sled push, sled drag)
+//        lower-back (rack pull, back extension, reverse hyper, jefferson curl)
+//        elbow (skullcrusher, skull crushers, pushdown)
+// -----------------------------------------------------------------------------
+
+Deno.test("checkViolations - severe knee: now blocks wall sit / sled push / sled drag (M-007 cycle 33)", () => {
+  // M-007 cycle 33 mirror: three new compound keywords close knee backstop gaps.
+  // (Mirrors safety.test.ts, dual-source drift guard per M-016.)
+  const result = checkViolations(
+    [
+      { name: "Wall Sit" },
+      { name: "Sled Push" },
+      { name: "Sled Drag" },
+      // Negative controls: existing knee keywords still work
+      { name: "Goblet Squat" },
+      { name: "Bulgarian Split Squat" },
+      { name: "Bodyweight Squat" },
+      // Negative control: non-knee exercise should not be flagged
+      { name: "Bicep Curl" },
+    ],
+    [{ restriction_type: null, body_part: "Right Knee" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Wall Sit"));
+  assert(flagged.has("Sled Push"));
+  assert(flagged.has("Sled Drag"));
+  assert(flagged.has("Goblet Squat"));
+  assert(flagged.has("Bulgarian Split Squat"));
+  assert(flagged.has("Bodyweight Squat"));
+  assert(!flagged.has("Bicep Curl"));
+  // total: 6 flagged (3 new + 3 existing), 1 safe
+  assertEquals(result.length, 6);
+});
+
+Deno.test("checkViolations - new knee keywords don't fire on shoulder or lower-back injury (no cross-region leakage)", () => {
+  // Cycle 33 mirror leakage guard for wall sit / sled push / sled drag.
+  // (Mirrors safety.test.ts, dual-source drift guard per M-016.)
+  const shoulder = [{ restriction_type: null, body_part: "Left Shoulder" }];
+  const lowerBack = [{ restriction_type: null, body_part: "Lower Back" }];
+  const exercises = [
+    { name: "Wall Sit" },
+    { name: "Sled Push" },
+    { name: "Sled Drag" },
+  ];
+  const shoulderResult = checkViolations(exercises, shoulder);
+  const lowerBackResult = checkViolations(exercises, lowerBack);
+  assertEquals(shoulderResult, [], "wall sit / sled push / sled drag must not fire on shoulder injury");
+  assertEquals(lowerBackResult, [], "wall sit / sled push / sled drag must not fire on lower-back injury");
+});
+
+Deno.test("checkViolations - severe lower-back: now blocks rack pull / back extension / reverse hyper / jefferson curl (M-007 cycle 33)", () => {
+  // M-007 cycle 33 mirror: four new compound keywords close lower-back backstop gaps.
+  // (Mirrors safety.test.ts, dual-source drift guard per M-016.)
+  const result = checkViolations(
+    [
+      { name: "Rack Pull" },
+      { name: "Back Extension" },
+      { name: "Reverse Hyper" },
+      { name: "Jefferson Curl" },
+      // Existing lower-back keywords still work
+      { name: "Deadlift" },
+      { name: "Romanian Deadlift" },
+      { name: "Good Morning" },
+      // Negative controls: unrelated exercises not in lower-back keyword list
+      { name: "Lat Pulldown" },
+      { name: "Hip Thrust" },
+    ],
+    [{ restriction_type: null, body_part: "Lower Back" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Rack Pull"));
+  assert(flagged.has("Back Extension"));
+  assert(flagged.has("Reverse Hyper"));
+  assert(flagged.has("Jefferson Curl"));
+  assert(flagged.has("Deadlift"));
+  assert(flagged.has("Romanian Deadlift"));
+  assert(flagged.has("Good Morning"));
+  assert(!flagged.has("Lat Pulldown"));
+  assert(!flagged.has("Hip Thrust"));
+  // total: 7 flagged (4 new + 3 existing), 2 safe
+  assertEquals(result.length, 7);
+});
+
+Deno.test("checkViolations - new lower-back keywords: zero new leakage to knee, only pre-existing cross-region overlap to elbow (M-007 cycle 33)", () => {
+  // Cycle 33 mirror leakage guard for the four new lower-back keywords.
+  // KNEE: zero new leakage (no substring overlap with knee list).
+  // ELBOW: 'Back Extension' and 'Jefferson Curl' contain pre-existing elbow
+  // substrings 'extension' and 'curl' — correct cross-region overlap, not a
+  // leak. Rack Pull and Reverse Hyper (truly lower-back-specific) do NOT fire.
+  // (Mirrors safety.test.ts, dual-source drift guard per M-016.)
+  const knee = [{ restriction_type: null, body_part: "Right Knee" }];
+  const elbow = [{ restriction_type: null, body_part: "Left Elbow" }];
+  const exercises = [
+    { name: "Rack Pull" },
+    { name: "Back Extension" },
+    { name: "Reverse Hyper" },
+    { name: "Jefferson Curl" },
+  ];
+  const kneeResult = checkViolations(exercises, knee);
+  const elbowResult = checkViolations(exercises, elbow);
+  assertEquals(kneeResult, [], "no new lower-back keyword should fire on knee injury (zero substring overlap with knee list)");
+  const elbowFlagged = new Set(elbowResult.map((v) => v.exercise));
+  assert(!elbowFlagged.has("Rack Pull"), "rack pull must not fire on elbow (no substring overlap with elbow list)");
+  assert(!elbowFlagged.has("Reverse Hyper"), "reverse hyper must not fire on elbow (no substring overlap with elbow list)");
+  assert(elbowFlagged.has("Back Extension"), "back extension legitimately fires on elbow via pre-existing 'extension' keyword");
+  assert(elbowFlagged.has("Jefferson Curl"), "jefferson curl legitimately fires on elbow via pre-existing 'curl' keyword");
+  assertEquals(elbowResult.length, 2, "only the 2 pre-existing cross-region triggers should fire on elbow, no new leaks from cycle 33 lower-back additions");
+});
+
+Deno.test("checkViolations - severe elbow: now blocks skullcrusher / pushdown (M-007 cycle 33)", () => {
+  // M-007 cycle 33 mirror: two new compound keywords close elbow backstop gaps.
+  // (Mirrors safety.test.ts, dual-source drift guard per M-016.)
+  const result = checkViolations(
+    [
+      { name: "Skullcrusher" },
+      { name: "Skull Crushers" },       // plural form
+      { name: "Tricep Pushdown" },
+      { name: "Rope Pushdown" },
+      { name: "Cable Pushdown" },
+      { name: "V-Bar Pushdown" },
+      // Existing elbow keywords still work
+      { name: "Bicep Curl" },
+      { name: "Tricep Extension" },
+      // Negative controls: unrelated exercises not in elbow keyword list
+      { name: "Lat Pulldown" },
+      { name: "Rear Delt Fly" },
+    ],
+    [{ restriction_type: null, body_part: "Left Elbow" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Skullcrusher"));
+  assert(flagged.has("Skull Crushers"));
+  assert(flagged.has("Tricep Pushdown"));
+  assert(flagged.has("Rope Pushdown"));
+  assert(flagged.has("Cable Pushdown"));
+  assert(flagged.has("V-Bar Pushdown"));
+  assert(flagged.has("Bicep Curl"));
+  assert(flagged.has("Tricep Extension"));
+  assert(!flagged.has("Lat Pulldown"));
+  assert(!flagged.has("Rear Delt Fly"));
+  // total: 8 flagged (6 new + 2 existing), 2 safe
+  assertEquals(result.length, 8);
+});
+
+Deno.test("checkViolations - new elbow keywords don't fire on knee or lower-back injury (no cross-region leakage)", () => {
+  // Cycle 33 mirror leakage guard for skullcrusher / pushdown.
+  // (Mirrors safety.test.ts, dual-source drift guard per M-016.)
+  const knee = [{ restriction_type: null, body_part: "Right Knee" }];
+  const lowerBack = [{ restriction_type: null, body_part: "Lower Back" }];
+  const exercises = [
+    { name: "Skullcrusher" },
+    { name: "Tricep Pushdown" },
+    { name: "Rope Pushdown" },
+  ];
+  const kneeResult = checkViolations(exercises, knee);
+  const lowerBackResult = checkViolations(exercises, lowerBack);
+  assertEquals(kneeResult, [], "skullcrusher / pushdown must not fire on knee injury");
+  assertEquals(lowerBackResult, [], "skullcrusher / pushdown must not fire on lower-back injury");
+});
+
+// -----------------------------------------------------------------------------
 
 Deno.test("computeSafetyHints - empty severe rows => empty hints", () => {
   assertEquals(computeSafetyHints([]), []);
