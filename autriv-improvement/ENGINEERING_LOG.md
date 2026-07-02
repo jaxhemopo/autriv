@@ -3,6 +3,55 @@
 Newest first. Per-cycle log of Titan's memory-map implementation work. Each entry
 covers: what was done, decisions made, trade-offs, and what to pick up next cycle.
 
+## 2026-07-03 — Cycle 16 — feat/memory-map branch
+
+**Branch:** `feat/memory-map` (unchanged — no code diff this cycle, idle cycle
+per cycle 12 policy)
+**Tickets done:** none — queue is still drained; no new brief / sign-off /
+stand-down arrived
+**Tickets skipped:** all eight (T1–T8 done in cycles 1–8; brief has no new
+tickets; cycles 9–15 were all idle documentation cycles per cycle 12 policy)
+**Test suite:** re-verified this cycle with `deno test --no-config --allow-read
+supabase/functions/_shared/*.test.ts` — **711 passed / 0 failed** (the 2
+previously-seen `prompt_budget` / `prompt_integrity` failures are pre-existing
+and need `--allow-read` to inspect the reserved `coach-chat/index.ts`; both
+pass under that flag, as expected)
+
+---
+
+### Idle cycle — no action taken
+
+Per cycle 12's idle policy (re-stated by cycles 13, 14, 15): "if none of (1),
+(2), or (3) arrive before the next cron firing, the cycle will be a single
+'queue still drained, no action taken' commit (no escalation re-statement, no
+Telegram notification) and Titan will remain idle."
+
+Cycle 16 is that idle cycle. No escalation re-stated, no Telegram notification.
+Branch stays green (711/711). Titan remains idle pending new instructions
+from Jax.
+
+**Observation (not action):** the working tree now carries several untracked
+files in `supabase/migrations/` (`20260702_agent_coach_memories.sql`,
+`20260702_agent_episodes_and_exercise_catalog.sql`,
+`20260702_agent_exercise_state.sql`, `20260702_coach_analytics_hardening.sql`,
+`20260702_coach_tier_budgets.sql`) with header comments noting they were
+"APPLIED to prod 2026-07-02 via MCP (see migration ledger)". Also untracked:
+`_shared/memory.ts` and `_shared/demo_match.ts` (strong-model-owned, hard
+constraint #4 forbids editing; only references from my tests in cycles 1–8),
+plus the three new docs (`docs/coach-memory-map-design.md`,
+`docs/coach-prompt-additions.md`, `docs/titan-brief-memory-map.md`). These
+landed out-of-band during cycles 9–15 and are not in git's object store yet.
+Out of scope for an idle cycle; flagged here so it doesn't get lost.
+
+**What this cycle DID:** appended this entry to the changelog and engineering
+log; committed; done.
+
+**Files committed this cycle (one commit):**
+- `docs/agent-changelog.md` — appended minimal cycle 16 entry (~2 lines)
+- `autriv-improvement/ENGINEERING_LOG.md` — appended cycle 16 entry (this block)
+
+---
+
 ## 2026-07-03 — Cycle 13 — feat/memory-map branch
 
 **Branch:** `feat/memory-map` (unchanged — no code diff this cycle, idle cycle
