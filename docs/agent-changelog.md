@@ -4,6 +4,68 @@ Newest first. Each entry is a change to the agent's **prompt, action protocol, o
 the reasoning. Read this first (then `agent-brief.md` for the full current source) to see deltas
 without re-reading everything. Hand-maintained as we iterate.
 
+- **`feat/memory-map` cycle 9 — queue drained: T1–T8 complete, awaiting next brief**
+  (feat/memory-map branch).
+  - **All eight queued tickets are DONE** (verified by re-reading the
+    changelog end-to-end and matching commits to the brief): T1 in cycle
+    1, T2 in cycle 2, T3 in cycle 3, T4 in cycle 4, T5 in cycle 5, T6 in
+    cycle 6, T7 in cycle 7, T8 in cycle 8. The 8-ticket queue in
+    `docs/titan-brief-memory-map.md` is exhausted.
+  - **Tree state:** 711/711 with
+    `deno test --no-config --allow-read supabase/functions/_shared/*.test.ts`.
+    No new code, no diff this cycle. Same 2 known `prompt_budget` /
+    `prompt_integrity` failures (which resolve with `--allow-read` and
+    are unrelated to memory-map work) — pre-existing, unchanged across
+    all 9 cycles.
+  - **What this cycle DID NOT do, and why:** every remaining memory-map
+    step in the brief is gated on Jax per hard constraints #2 / #3 / #4:
+    - Wire T3 packet projection into `coach-chat/index.ts` (reserved)
+    - Wire T5 episode writer into `coach-chat/index.ts` (reserved)
+    - Wire T6 tier-budget enforcement into `coach-chat/index.ts` (reserved)
+    - Wire T8 intake parser into `coach-chat/index.ts` (reserved)
+    - Deploy T4 `resolve-exercise-demo` edge function (no deploys)
+    - Apply M1–M6 migrations (Jax ships schema, hard constraint #2)
+    - Add step 7 conversational intake to `screens/OnboardingScreen.js`
+      (separate UI change; flagged in cycle 8)
+    - Run the model-in-the-loop eval (Jax-supervised, out of scope)
+    - Decide `sport_calendar` / `travel` memory categories (design §11
+      open question, parked)
+  - **What this cycle DID do:** re-read the brief and changelog per
+    Cycle Startup §1–§3; verified `git status` clean (only the
+    untracked draft_migrations / strong-model-owned files that have
+    been untracked since the branch was created — not part of any
+    cycle's diff); ran the full Deno test suite to confirm the tree
+    is still green; appended this entry to the changelog; appended a
+    cycle 9 entry to `autriv-improvement/ENGINEERING_LOG.md`;
+    committed; notified Jax via the scheduled cron channel that the
+    queue is drained.
+  - **Branch note:** `git log --oneline -5` ends at
+    `10869ff docs: agent-changelog + engineering log for cycle 8 (T8
+    done)`. Working tree is clean apart from the untracked files that
+    have been present since cycle 1 (draft_migrations, the two
+    strong-model-owned `_shared/` modules, the brief, the design doc,
+    the prompt-additions doc, and the M-series migration files that
+    are written by Jax out of band). All eight cycle commits are on
+    `feat/memory-map`; none have been rebase-stashed or reset.
+  - **Note on the cron-runtime context staleness:** the scheduled
+    runtime note that fires this cycle says "T1–T6 are DONE. Next
+    ticket is T7" — that note was correct when the brief was first
+    written, but cycles 7 and 8 already completed T7 and T8 (this is
+    visible in the changelog above). Titan went through the full
+    read-first protocol and used the changelog as authoritative, so
+    the stale cron note didn't cause a re-run of completed work.
+    Flagging here so the next time someone writes the cron note, it
+    matches reality.
+  - **Escalation to Jax — awaiting next brief or explicit sign-off:**
+    Titan's standing instruction set
+    (`docs/titan-brief-memory-map.md`) lists T1–T8 and is now
+    exhausted. To resume autonomous work, please (a) post a new brief
+    with the next batch of tickets, (b) hand off one of the wiring
+    tickets above with explicit per-cycle sign-off to touch the
+    reserved file / apply migrations / deploy, or (c) stand Titan
+    down for the memory-map branch.
+  - Skipped: nothing — there is nothing left to skip.
+
 - **`feat/memory-map` cycle 8 — T8: intake extraction fixtures (spec-eval) + parser + 77 tests**
   (feat/memory-map branch).
   - **Spec-eval-first per the T8 brief.** Fixture set built FIRST (28 hand-curated

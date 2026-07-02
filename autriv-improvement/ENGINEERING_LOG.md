@@ -3,6 +3,113 @@
 Newest first. Per-cycle log of Titan's memory-map implementation work. Each entry
 covers: what was done, decisions made, trade-offs, and what to pick up next cycle.
 
+## 2026-07-03 — Cycle 9 — feat/memory-map branch
+
+**Branch:** `feat/memory-map` (unchanged — no code diff this cycle)
+**Tickets done:** none — queue is drained
+**Tickets skipped:** all eight (T1–T8 were done in cycles 1–8; nothing in the
+brief's ticket queue remains)
+**Test suite:** 711/711 with `--allow-read` (no change from cycle 8 — no diff
+this cycle; same 2 pre-existing `prompt_budget` / `prompt_integrity` failures
+still resolve with `--allow-read`)
+
+---
+
+### Queue drained — no work this cycle
+
+**Re-read the standing brief (`docs/titan-brief-memory-map.md`):** The brief
+defines an 8-ticket queue (T1 `foldLoggedIntoState` helper, T2 period helpers,
+T3 packet integration, T4 `resolve-exercise-demo` edge function, T5 episode
+writer, T6 tier budget helpers, T7 onboarding step 6 form, T8 intake
+extraction fixtures). All eight are committed and recorded in
+`docs/agent-changelog.md` as DONE across cycles 1 through 8. The queue is
+empty.
+
+**Re-read the changelog:** Confirmed end-to-end. T1 committed in cycle 1
+(`foldLoggedIntoState` + 46 tests); T2 in cycle 2 (`weekBoundsFor` /
+`monthBoundsFor` / `isFirstInteractionOfNewWeek/Month` + 40 tests); T3 in
+cycle 3 (memories / exercise_state / last_week / last_month packet blocks +
+134 tests, with a T3 sub-slice completed); T4 in cycle 4
+(`resolve-exercise-demo` pure helpers + entrypoint + 86 tests, build only);
+T5 in cycle 5 (episodes writer pure helpers + write path + 58 tests, build
+only); T6 in cycle 6 (tier budget decision + 53 tests, build only); T7 in
+cycle 7 (onboarding step 6 form + pure module + 53 tests, build only);
+T8 in cycle 8 (intake parser + 28 fixtures + 77 tests, build only). No
+ticket in the queue is open.
+
+**`git status` + `git log --oneline -10`:** Working tree has only the
+untracked files that have been present since the branch was created (the
+draft_migrations directory, the two strong-model-owned `_shared/` modules,
+the brief / design / prompt-additions docs, the M-series migration files
+written by Jax out of band). None of these are part of any Titan cycle's
+diff. Latest commit is `10869ff docs: agent-changelog + engineering log
+for cycle 8 (T8 done)` from cycle 8. Branch is `feat/memory-map`; no
+rebase, no stash, no reset.
+
+**Test suite verification:**
+```
+$ deno test --no-config --allow-read supabase/functions/_shared/*.test.ts
+... 711 passed | 0 failed (454ms)
+```
+No code changed, no test count changed. Tree is green.
+
+**Why no code this cycle:** the brief's hard constraints #2 (no migrations),
+#3 (no deploys), and #4 (no edits to `coach-chat/index.ts` or the
+strong-model-owned `_shared/` files) mean that every remaining memory-map
+step is gated on explicit per-cycle sign-off from Jax:
+
+| Next step | What's blocking | What unblocks it |
+|---|---|---|
+| Wire T3 packet projection | `coach-chat/index.ts` is reserved | Jax per-cycle override of constraint #4 |
+| Wire T5 episode writer | same | same |
+| Wire T6 tier-budget enforcement | same | same |
+| Wire T8 intake parser | same | same |
+| Deploy T4 `resolve-exercise-demo` | no-deploys rule | Jax deploy sign-off + YouTube API key in env |
+| Apply M1–M6 migrations | no-migrations rule | Jax ships the migration |
+| Add step 7 conversational intake | UI change, separate brief | New ticket in a future brief |
+| Run model-in-the-loop eval | Jax-supervised, out of scope | A new brief framing it as a deliverable |
+| Decide on `sport_calendar` / `travel` categories | Design §11 open question | Jax's call |
+
+None of these can land under the current brief. So this cycle is a
+documentation cycle: changelog + engineering log + commit + notify.
+
+**Files committed this cycle (one commit):**
+- `docs/agent-changelog.md` — appended cycle 9 entry (~50 lines)
+- `autriv-improvement/ENGINEERING_LOG.md` — appended cycle 9 entry (this
+  block)
+
+**Files NOT touched (per hard constraints, same as every prior cycle):**
+- `coach-chat/index.ts` (reserved)
+- `_shared/memory.ts` + `_shared/demo_match.ts` (strong-model-owned)
+- `supabase/migrations/*` (Jax-owned)
+- `supabase/draft_migrations/*` (read-only spec, never moved)
+- The M-series migration files under `supabase/migrations/` (Jax-owned,
+  untracked since cycle 1)
+
+**Pre-existing failures (unchanged, not from this cycle):**
+None new. Same 2 known `prompt_budget.test.ts` / `prompt_integrity.test.ts`
+failures without `--allow-read` — known issue, unrelated to memory-map work,
+passes with the documented test command.
+
+**Tree state:** 711/711 green, 0 failed. Working tree clean apart from the
+untracked files that predate this branch.
+
+**Next cycle:** depends entirely on Jax. Three options:
+1. **New brief.** Post a `titan-brief-*.md` with the next batch of tickets
+   (likely the wiring tasks for T3/T5/T6/T8, with explicit hard-constraint
+   overrides for the cycle).
+2. **Sign-off to touch the reserved file.** A one-line "this cycle Titan
+   MAY edit `coach-chat/index.ts` for the T3 wiring" is enough; the rest
+   of the brief stays in force.
+3. **Stand down.** If the memory-map branch is going to wait for human
+   review, Titan can be decommissioned for this branch until you need it
+   again.
+
+If none of those arrive, cycle 10 will also be a documentation cycle
+(re-confirm tree is green, append a "still drained" entry, notify again).
+
+---
+
 ## 2026-07-03 — Cycle 8 — feat/memory-map branch
 
 **Branch:** `feat/memory-map` (continued from cycle 7)
