@@ -6,6 +6,25 @@ without re-reading everything. Hand-maintained as we iterate.
 
 ## 2026-07-02
 
+- **`feat/memory-map` cycle 2 — T2: period helpers for episodes** (feat/memory-map branch).
+  - Extended `_shared/context_date_math.ts` with four pure helpers for `agent_episodes`
+    lazy-write path (design doc §5):
+    - `weekBoundsFor(date, anchor) → {start, end}` — program-anchored week period
+      bounds; negative-modular math handles date < anchor correctly
+    - `monthBoundsFor(date) → {start, end}` — calendar-month bounds; "day 0 of
+      next month" trick gives 28/29/30/31; handles leap centuries (1900 vs 2000)
+    - `isFirstInteractionOfNewWeek(lastEpisode, today, anchor)` — lazy-write trigger;
+      null anchor falls back to ISO calendar Monday-Sunday; normalises full-ISO
+      timestamps from DB before comparing
+    - `isFirstInteractionOfNewMonth(lastEpisode, today)` — calendar-month variant;
+      year rollover works via lexicographic string comparison
+  - Extended `_shared/context_date_math.test.ts` with 40 new tests (68 total, all
+    green); coverage: anchor drift, month lengths (Jan/Feb-leap/Feb-non-leap/Apr/
+    Dec), year rollover (Dec→Jan), null anchors, invalid inputs, full-ISO normalise.
+  - Exports added: `PeriodBounds` type, `weekBoundsFor`, `monthBoundsFor`,
+    `isFirstInteractionOfNewWeek`, `isFirstInteractionOfNewMonth`.
+  - Skipped: T3–T8 (not reached this cycle).
+
 - **`feat/memory-map` cycle 1 — T1: `foldLoggedIntoState` pure helper** (feat/memory-map branch).
   - New `_shared/exercise_state.ts` + `_shared/exercise_state.test.ts` (46 tests, all green).
     Mirrors `cost.ts`/`safety.ts` pattern: zero external imports, fully pure, exhaustive
