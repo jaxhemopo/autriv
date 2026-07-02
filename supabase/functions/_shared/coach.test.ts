@@ -805,6 +805,121 @@ Deno.test("checkViolations - new elbow keywords don't fire on knee or lower-back
 });
 
 // -----------------------------------------------------------------------------
+// M-007 cycle 34 (mirror): hip / groin keyword expansion.
+// (Mirrors safety.test.ts, dual-source drift guard per M-016.)
+// -----------------------------------------------------------------------------
+
+Deno.test("checkViolations - severe hip: now blocks glute bridge / hip abduction / clamshell (M-007 cycle 34)", () => {
+  // M-007 cycle 34 mirror: three new compound keywords close hip backstop gaps.
+  // (Mirrors safety.test.ts, dual-source drift guard per M-016.)
+  const result = checkViolations(
+    [
+      { name: "Glute Bridge" },            // new keyword: glute bridge
+      { name: "Single Leg Glute Bridge" }, // new keyword: glute bridge (substring)
+      { name: "Cable Hip Abduction" },     // new keyword: hip abduction
+      { name: "Banded Clamshell" },        // new keyword: clamshell
+      // Existing hip keywords still work
+      { name: "Hip Thrust" },
+      { name: "Goblet Squat" },
+      // Negative controls
+      { name: "Lat Pulldown" },
+      { name: "Bicep Curl" },
+    ],
+    [{ restriction_type: null, body_part: "Right Hip" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Glute Bridge"));
+  assert(flagged.has("Single Leg Glute Bridge"));
+  assert(flagged.has("Cable Hip Abduction"));
+  assert(flagged.has("Banded Clamshell"));
+  assert(flagged.has("Hip Thrust"));
+  assert(flagged.has("Goblet Squat"));
+  assert(!flagged.has("Lat Pulldown"));
+  assert(!flagged.has("Bicep Curl"));
+  // total: 6 flagged (4 new + 2 existing), 2 safe
+  assertEquals(result.length, 6);
+});
+
+Deno.test("checkViolations - severe groin: now blocks adductor (adductor machine family) (M-007 cycle 34)", () => {
+  // M-007 cycle 34 mirror: one new compound keyword closes groin backstop gap.
+  // (Mirrors safety.test.ts, dual-source drift guard per M-016.)
+  const result = checkViolations(
+    [
+      { name: "Adductor Machine" },     // new keyword: adductor
+      { name: "Hip Adductor Machine" }, // new keyword: adductor
+      // Existing groin keywords still work
+      { name: "Standing Hip Adduction" },
+      { name: "Seated Hip Adduction" },
+      // Negative controls
+      { name: "Deadlift" },
+      { name: "Lat Pulldown" },
+    ],
+    [{ restriction_type: null, body_part: "Right Groin" }],
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Adductor Machine"));
+  assert(flagged.has("Hip Adductor Machine"));
+  assert(flagged.has("Standing Hip Adduction"));
+  assert(flagged.has("Seated Hip Adduction"));
+  assert(!flagged.has("Deadlift"));
+  assert(!flagged.has("Lat Pulldown"));
+  // total: 4 flagged (2 new + 2 existing), 2 safe
+  assertEquals(result.length, 4);
+});
+
+Deno.test("checkViolations - new hip keywords don't fire on knee / shoulder / lower-back / elbow / groin / hamstring injury (no cross-region leakage)", () => {
+  // Cycle 34 mirror leakage guard for glute bridge / hip abduction / clamshell.
+  // (Mirrors safety.test.ts, dual-source drift guard per M-016.)
+  const newHipExercises = [
+    { name: "Glute Bridge" },
+    { name: "Single Leg Glute Bridge" },
+    { name: "Cable Hip Abduction" },
+    { name: "Banded Clamshell" },
+  ];
+  const otherRegions = [
+    { body_part: "Right Knee", label: "knee" },
+    { body_part: "Right Shoulder", label: "shoulder" },
+    { body_part: "Lower Back", label: "lower-back" },
+    { body_part: "Left Elbow", label: "elbow" },
+    { body_part: "Right Groin", label: "groin" },
+    { body_part: "Right Hamstring", label: "hamstring" },
+  ];
+  for (const { body_part, label } of otherRegions) {
+    const result = checkViolations(newHipExercises, [{ restriction_type: null, body_part }]);
+    assertEquals(
+      result,
+      [],
+      `glute bridge / hip abduction / clamshell must not fire on ${label} injury (body_part="${body_part}")`,
+    );
+  }
+});
+
+Deno.test("checkViolations - new groin keyword doesn't fire on knee / shoulder / lower-back / elbow / hip / hamstring injury (no cross-region leakage)", () => {
+  // Cycle 34 mirror leakage guard for adductor.
+  // (Mirrors safety.test.ts, dual-source drift guard per M-016.)
+  const adductorExercises = [
+    { name: "Adductor Machine" },
+    { name: "Hip Adductor Machine" },
+  ];
+  const otherRegions = [
+    { body_part: "Right Knee", label: "knee" },
+    { body_part: "Right Shoulder", label: "shoulder" },
+    { body_part: "Lower Back", label: "lower-back" },
+    { body_part: "Left Elbow", label: "elbow" },
+    { body_part: "Right Hip", label: "hip" },
+    { body_part: "Right Hamstring", label: "hamstring" },
+  ];
+  for (const { body_part, label } of otherRegions) {
+    const result = checkViolations(adductorExercises, [{ restriction_type: null, body_part }]);
+    assertEquals(
+      result,
+      [],
+      `adductor must not fire on ${label} injury (body_part="${body_part}")`,
+    );
+  }
+});
+
+// -----------------------------------------------------------------------------
 
 Deno.test("computeSafetyHints - empty severe rows => empty hints", () => {
   assertEquals(computeSafetyHints([]), []);

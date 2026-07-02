@@ -730,6 +730,139 @@ Deno.test("safety.checkViolations - new elbow keywords don't fire on knee or low
   assertEquals(lowerBackResult, [], "skullcrusher / pushdown must not fire on lower-back injury");
 });
 
+// -----------------------------------------------------------------------------
+// M-007 cycle 34: hip / groin keyword expansion
+// Added: hip (glute bridge, hip abduction, clamshell)
+//        groin (adductor)
+// -----------------------------------------------------------------------------
+
+Deno.test("safety.checkViolations - severe hip: now blocks glute bridge / hip abduction / clamshell (M-007 cycle 34)", () => {
+  // M-007 cycle 34: three new compound keywords close hip backstop gaps.
+  // glute bridge: hip-extension bodyweight+loaded family (multi-variant: Single
+  //   Leg Glute Bridge, Weighted Glute Bridge, Banded Glute Bridge). Not caught
+  //   by existing hip list (which only has squat/lunge/deadlift/hip thrust/
+  //   split squat — none of which substring-match "glute bridge").
+  // hip abduction: hip abductor movement family (cable/banded/machine/seated
+  //   /standing variants). Multi-variant, distinct from adduction.
+  // clamshell: classic PT/hip external-rotation exercise. Multi-variant
+  //   (Banded Clamshell, Side-Lying Clamshell). Common rehab pattern that
+  //   catastrophic-only backstop should block for severe hip injuries.
+  const severe = [{ restriction_type: null, body_part: "Right Hip" }];
+  const result = checkViolations(
+    [
+      { name: "Glute Bridge" },            // new keyword: glute bridge
+      { name: "Single Leg Glute Bridge" }, // new keyword: glute bridge (substring)
+      { name: "Cable Hip Abduction" },     // new keyword: hip abduction
+      { name: "Banded Clamshell" },        // new keyword: clamshell
+      // Existing hip keywords still work
+      { name: "Hip Thrust" },
+      { name: "Goblet Squat" }, // existing keyword: squat
+      // Negative controls: unrelated exercises not in hip keyword list
+      { name: "Lat Pulldown" },
+      { name: "Bicep Curl" },
+    ],
+    severe,
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Glute Bridge"));
+  assert(flagged.has("Single Leg Glute Bridge"));
+  assert(flagged.has("Cable Hip Abduction"));
+  assert(flagged.has("Banded Clamshell"));
+  assert(flagged.has("Hip Thrust"));
+  assert(flagged.has("Goblet Squat"));
+  assert(!flagged.has("Lat Pulldown"));
+  assert(!flagged.has("Bicep Curl"));
+  // total: 6 flagged (4 new + 2 existing), 2 safe
+  assertEquals(result.length, 6);
+});
+
+Deno.test("safety.checkViolations - severe groin: now blocks adductor (adductor machine family) (M-007 cycle 34)", () => {
+  // M-007 cycle 34: one new compound keyword closes groin backstop gap.
+  // adductor: catches "Adductor Machine", "Hip Adductor Machine", "Standing
+  //   Adductor", "Seated Adductor", etc. The existing 'adduction' keyword
+  //   only matches the explicitly-named "Hip Adduction" movements (substring
+  //   'adduction' in 'adductor machine' is a no-op because the orthography
+  //   diverges: 'adductio' ≠ 'adducto'). The 'adductor' substring closes the
+  //   adductor-machine family of groin-loading exercises.
+  const severe = [{ restriction_type: null, body_part: "Right Groin" }];
+  const result = checkViolations(
+    [
+      { name: "Adductor Machine" },       // new keyword: adductor
+      { name: "Hip Adductor Machine" },   // new keyword: adductor
+      // Existing groin keywords still work
+      { name: "Standing Hip Adduction" }, // existing keyword: adduction
+      { name: "Seated Hip Adduction" },   // existing keyword: adduction
+      // Negative controls: exercises that don't load the groin region
+      { name: "Deadlift" },
+      { name: "Lat Pulldown" },
+    ],
+    severe,
+  );
+  const flagged = new Set(result.map((v) => v.exercise));
+  assert(flagged.has("Adductor Machine"));
+  assert(flagged.has("Hip Adductor Machine"));
+  assert(flagged.has("Standing Hip Adduction"));
+  assert(flagged.has("Seated Hip Adduction"));
+  assert(!flagged.has("Deadlift"));
+  assert(!flagged.has("Lat Pulldown"));
+  // total: 4 flagged (2 new + 2 existing), 2 safe
+  assertEquals(result.length, 4);
+});
+
+Deno.test("safety.checkViolations - new hip keywords don't fire on knee / shoulder / lower-back / elbow / groin / hamstring injury (no cross-region leakage)", () => {
+  // Cycle 34 companion leakage guard for glute bridge / hip abduction / clamshell.
+  // These three keywords must NOT leak onto ANY non-hip body region. Verified
+  // by passing the new-keyword-target exercises through every other region
+  // and asserting zero violations on each.
+  const newHipExercises = [
+    { name: "Glute Bridge" },
+    { name: "Single Leg Glute Bridge" },
+    { name: "Cable Hip Abduction" },
+    { name: "Banded Clamshell" },
+  ];
+  const otherRegions = [
+    { body_part: "Right Knee", label: "knee" },
+    { body_part: "Right Shoulder", label: "shoulder" },
+    { body_part: "Lower Back", label: "lower-back" },
+    { body_part: "Left Elbow", label: "elbow" },
+    { body_part: "Right Groin", label: "groin" },
+    { body_part: "Right Hamstring", label: "hamstring" },
+  ];
+  for (const { body_part, label } of otherRegions) {
+    const result = checkViolations(newHipExercises, [{ restriction_type: null, body_part }]);
+    assertEquals(
+      result,
+      [],
+      `glute bridge / hip abduction / clamshell must not fire on ${label} injury (body_part="${body_part}")`,
+    );
+  }
+});
+
+Deno.test("safety.checkViolations - new groin keyword doesn't fire on knee / shoulder / lower-back / elbow / hip / hamstring injury (no cross-region leakage)", () => {
+  // Cycle 34 companion leakage guard for adductor.
+  // The 'adductor' substring must NOT leak onto any non-groin body region.
+  const adductorExercises = [
+    { name: "Adductor Machine" },
+    { name: "Hip Adductor Machine" },
+  ];
+  const otherRegions = [
+    { body_part: "Right Knee", label: "knee" },
+    { body_part: "Right Shoulder", label: "shoulder" },
+    { body_part: "Lower Back", label: "lower-back" },
+    { body_part: "Left Elbow", label: "elbow" },
+    { body_part: "Right Hip", label: "hip" },
+    { body_part: "Right Hamstring", label: "hamstring" },
+  ];
+  for (const { body_part, label } of otherRegions) {
+    const result = checkViolations(adductorExercises, [{ restriction_type: null, body_part }]);
+    assertEquals(
+      result,
+      [],
+      `adductor must not fire on ${label} injury (body_part="${body_part}")`,
+    );
+  }
+});
+
 Deno.test("safety.checkViolations - severe shoulder: blocks all pressing and pull-ups", () => {
   const severe = [{ restriction_type: null, body_part: "Right Shoulder" }];
   const result = checkViolations(
