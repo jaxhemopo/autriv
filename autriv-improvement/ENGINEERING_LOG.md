@@ -3,6 +3,136 @@
 Newest first. Per-cycle log of Titan's memory-map implementation work. Each entry
 covers: what was done, decisions made, trade-offs, and what to pick up next cycle.
 
+## 2026-07-03 — Cycle 11 — feat/memory-map branch
+
+**Branch:** `feat/memory-map` (unchanged — no code diff this cycle, same as
+cycle 9 and 10 — third documentation cycle in a row)
+**Tickets done:** none — queue is still drained
+**Tickets skipped:** all eight (T1–T8 done in cycles 1–8; brief has no new
+tickets; same state as cycles 9 and 10)
+**Test suite:** 711/711 with `--allow-read` (unchanged from cycles 9 and 10 —
+no diff this cycle; same 2 pre-existing `prompt_budget` /
+`prompt_integrity` failures still resolve with `--allow-read`)
+
+---
+
+### Third documentation cycle in a row — escalation signal
+
+**Why this cycle exists at all:** the standing brief's Cycle Startup §1–§3
+instructs Titan to re-read `docs/titan-brief-memory-map.md`,
+`docs/agent-changelog.md`, and `git status` + `git log` at the start of every
+cycle. This cycle followed the protocol, re-confirmed the queue is drained,
+ran the full test suite, and updated the documentation surfaces per the brief's
+Cycle Close. Per cycles 9 and 10 ("if none of [the three options] arrive,
+cycle 11 will be another documentation cycle"), this is the predicted,
+intended shape — not an error state.
+
+**Re-read the standing brief:** Ticket queue has 8 entries (T1–T8). All are
+DONE in cycles 1–8. No new tickets were added at the bottom of the brief
+since cycle 1. The brief's hard constraints #2 (no migrations), #3 (no
+deploys), and #4 (no edits to reserved files) are unchanged.
+
+**Re-read the changelog:** Confirmed end-to-end for the third cycle running.
+All eight cycle commits are present (`cycle 1: T1`, `cycle 2: T2`,
+`cycle 3: T3`, `cycle 4: T4`, `cycle 5: T5`, `cycle 6: T6`, `cycle 7: T7`,
+`cycle 8: T8`). Cycles 9 and 10's documentation cycles are recorded. No
+in-flight work, no reopened tickets, no follow-up notes that need a code
+change.
+
+**`git status`:** identical to cycle 10 (and cycle 9 before it).
+```
+On branch feat/memory-map
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+        docs/coach-memory-map-design.md
+        docs/coach-prompt-additions.md
+        docs/titan-brief-memory-map.md
+        supabase/draft_migrations/
+        supabase/functions/_shared demo_match.ts
+        supabase/functions/_shared memory.ts
+        supabase/migrations/20260702_agent_coach_memories.sql
+        supabase/migrations/20260702_agent_episodes_and_exercise_catalog.sql
+        supabase/migrations/20260702_agent_exercise_state.sql
+        supabase/migrations/20260702_coach_analytics_hardening.sql
+        supabase/migrations/20260702_coach_tier_budgets.sql
+
+nothing added to commit but untracked files present
+```
+All untracked files have been untracked since cycle 1 — none are part of this
+cycle's diff. Latest commit is `7380d5e docs: agent-changelog + engineering
+log for cycle 10 (still drained)`. Branch is `feat/memory-map`; no rebase,
+no stash, no reset. 15 commits ahead of `feat/coach-deepseek-primary` (same
+count as cycle 10).
+
+**Test suite verification:**
+```
+$ deno test --no-config --allow-read supabase/functions/_shared/*.test.ts
+... 711 passed | 0 failed (452ms)
+```
+No code changed, no test count changed. Tree is green.
+
+**Why no code this cycle:** identical to cycles 9 and 10's reason table —
+every remaining memory-map step is gated on Jax per hard constraints #2 /
+#3 / #4. The table from cycles 9 and 10 (wiring → coach-chat/index.ts;
+deploy T4; M1–M6 migrations; step 7 intake; eval; `sport_calendar`
+decision) is unchanged. None of these can land under the current brief.
+So this cycle is a documentation cycle: changelog + engineering log +
+commit + notify.
+
+**Files committed this cycle (one commit):**
+- `docs/agent-changelog.md` — appended cycle 11 entry (~50 lines)
+- `autriv-improvement/ENGINEERING_LOG.md` — appended cycle 11 entry (this
+  block)
+
+**Files NOT touched (per hard constraints, same as every prior cycle):**
+- `coach-chat/index.ts` (reserved)
+- `_shared/memory.ts` + `_shared/demo_match.ts` (strong-model-owned)
+- `supabase/migrations/*` (Jax-owned)
+- `supabase/draft_migrations/*` (read-only spec, never moved)
+- The M-series migration files under `supabase/migrations/` (Jax-owned,
+  untracked since cycle 1)
+
+**Pre-existing failures (unchanged, not from this cycle):**
+None new. Same 2 known `prompt_budget.test.ts` / `prompt_integrity.test.ts`
+failures without `--allow-read` — known issue, unrelated to memory-map work,
+passes with the documented test command.
+
+**Cron-runtime context staleness (now flagged for the 3rd time):** the
+scheduled runtime note that fired this cycle also said "T1–T6 are DONE.
+Next ticket is T7." That note was correct at brief-write time but is now
+three cycles behind reality (T7 done in cycle 7, T8 done in cycle 8, queue
+reported drained in cycle 9 and reinforced in cycle 10). Cycles 9 and 10
+both flagged this; this cycle flags it again in case the runtime note gets
+cached for cycle 12. Recommendation echoed from cycles 9 and 10:
+regenerate the runtime note from a snapshot of `git log --oneline
+feat/memory-map | head -10` so it matches reality, not the brief's
+original wording.
+
+**Three consecutive documentation cycles — escalation signal:** this is
+the third cycle in a row where Titan's only output is documentation. Per
+cycle 10's note ("three consecutive documentation cycles is a reasonable
+signal that the branch should be stood down or that a new brief is
+overdue"), this triggers that signal. The Titan escalation to Jax
+(re-listed below for visibility) carries forward.
+
+**Escalation to Jax — carry-forward from cycles 9 and 10 (awaiting next
+brief or explicit sign-off):** Titan's standing instruction set
+(`docs/titan-brief-memory-map.md`) lists T1–T8 and is exhausted. To resume
+autonomous work, please (a) post a new brief with the next batch of
+tickets, (b) hand off one of the wiring tickets above (T3/T5/T6/T8 packet
+projection into `coach-chat/index.ts`; T4 deploy; M1–M6 migrations;
+step 7 intake; eval) with explicit per-cycle sign-off to touch the
+reserved file / apply migrations / deploy, or (c) stand Titan down for
+the memory-map branch.
+
+**Next cycle:** if no new brief / sign-off / stand-down arrives by the
+next cron firing, cycle 12 will continue this documentation pattern.
+At that point the "three consecutive documentation cycles" threshold
+would be exceeded, and the escalation should be re-stated as a hard
+request for action rather than a courtesy update.
+
+---
+
 ## 2026-07-03 — Cycle 10 — feat/memory-map branch
 
 **Branch:** `feat/memory-map` (unchanged — no code diff this cycle, same as cycle 9)
