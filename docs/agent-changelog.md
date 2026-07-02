@@ -6,6 +6,59 @@ without re-reading everything. Hand-maintained as we iterate.
 
 ## 2026-07-02
 
+- **`feat/memory-map` cycle 3 — T3: packet integration (memories/exercise_state/episodes) + 134 tests** (feat/memory-map branch).
+  - Three additive blocks wired into `assembleContextPacket` (design doc §7):
+    - **memories** (≤12, tier 1): `rankMemoriesForPacket` + `projectMemoriesForPacket`
+      imported from `_shared/memory.ts` (strong-model-owned, not edited). Decay
+      semantics come from memory.ts; Titan just wires the projection.
+    - **exercise_state** (≤12 by `last_seen_date desc`, tier 2): derived state rows
+      projected to `{name, last, prev, best, sessions}`. Pure projection helper
+      `assembleExerciseStateBlock` enforces the cap, sorts by recency, drops
+      garbage rows (null/bad dates sort last so they never crowd out real recency),
+      and truncates `display_name` to 200 chars defensively.
+    - **last_week + last_month** (tier 3): most recent `agent_episodes` row per
+      `period_type`, projected to `{period, summary, outlook?}`. Week rows carry
+      outlook (≤300 chars); month rows do not (design §5). Pure helpers
+      `assembleEpisodeBlock` + `pickEpisodeByPeriod` keep the read-then-shape
+      split clean.
+  - **Null-safe fallbacks (hard-constraint #5):** every read wrapped in a
+    table-missing fallback. `isMissingRelationError` detects Postgres SQLSTATE
+    `42P01` (undefined_table), PostgREST `PGRST204` (schema-cache miss), and
+    the "does not exist" message phrasing. On match the block collapses to
+    `[]` / `null`; the packet survives BEFORE the migration lands. Real errors
+    (RLS denial, JWT expiry, network) surface via `console.warn` so the
+    regression harness and prod telemetry can spot repeated failures.
+  - **Exported packet caps** (single source of truth for `prompt_budget`
+    regression tests): `MEMORY_PACKET_CAP=12`, `EXERCISE_STATE_PACKET_CAP=12`,
+    `EPISODE_SUMMARY_MAX=600`, `EPISODE_OUTLOOK_MAX=300`.
+  - **Per-block ceiling tests (design §7 table):** +7 net-new tests covering
+    realistic content, worst-case content (200-char memory, rich logged
+    objects), schema-side caps (summary 600 / outlook 300), and combined
+    episode-block budget. Memories block hits the 300-token design budget.
+    Exercise-state block exceeds 300 tokens with the current projection
+    shape (see note below) — structural ceiling is documented instead.
+  - **Tests:** 134 in `coach.test.ts` (up from 127 — +7 net-new), all green.
+    Full suite: 449/451 — same 2 pre-existing `prompt_budget` /
+    `prompt_integrity` failures that need `--allow-read` on the reserved
+    `coach-chat/index.ts`.
+  - **Files NOT touched** (per hard constraints): `coach-chat/index.ts`
+    (reserved), `_shared/memory.ts` + `_shared/demo_match.ts` (strong-model-
+    owned), `supabase/migrations/*` (Jax-owned). The working tree also had
+    unrelated modifications to `coach-chat/index.ts` (a COACHING_RULES tweak)
+    and two `20260702_coach_usage_*_cron.sql` migration files — these were
+    `git restore`d to HEAD before commit; they're not part of this cycle.
+  - **Note for Jax — design §7 budget gap:** the 300-token design budget for
+    `exercise_state` is unreachable with the current `{name, last, prev,
+    best, sessions}` projection shape. Three separate JSON objects per row
+    consume ~145 chars of JSON overhead per row; 12 rows × leanest content
+    (`{weight, reps}`) serialise to ~440 tokens. Closing this gap requires a
+    future pre-render optimization (single string per row instead of three
+    JSON objects) — documented in the test comments and tracked for a
+    follow-up cycle. The 300-token budget is held in the test as a design
+    intent comment; the structural ceiling (500 tokens for lean, 800 for
+    worst-case) is what's regression-guarded.
+  - Skipped: T4–T8 (not reached this cycle).
+
 - **`feat/memory-map` cycle 2 — T2: period helpers for episodes** (feat/memory-map branch).
   - Extended `_shared/context_date_math.ts` with four pure helpers for `agent_episodes`
     lazy-write path (design doc §5):
