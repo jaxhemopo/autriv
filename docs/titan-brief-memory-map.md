@@ -60,3 +60,40 @@ Spec: B-003 §9 + design doc §8. Build the fixture set FIRST (≥20 utterances 
 - A ticket needs a reserved file edited, a migration applied, a deploy, or a secret set.
 - The regression harness goes red for reasons you can't trace to your own diff.
 - The spec and the live code disagree (say where; don't guess).
+
+---
+
+# PHASE 2 (T9+) — added 2026-07-03 after the strong-model audit
+
+## State corrections — update your world model
+
+1. **All memory-map migrations are APPLIED to prod** (2026-07-02, via MCP): `agent_coach_memories`, `agent_exercise_state`, `agent_episodes`, `exercise_catalog`, `coach_tier_config`, the `usage_limits` budget columns, AND all ten previously-pending `20260702_*` analytics migrations (cost logging is live; both pg_cron jobs active). Stop listing these as parked. Constraint #2 still holds for anything NEW.
+2. **Cycle-27 escalation: resolved, option (a).** The COACHING_RULES edit is committed (`d375646`) with the budget re-baselined to 15,745 / MAX 17,300. Stop tracking the diff.
+3. **Branch integrity fixed:** `_shared/memory.ts` + `_shared/demo_match.ts` are now committed (`2ebe838`), as are the design docs and applied migration files (`3ff221b`).
+4. `resolve-exercise-demo` deploy remains gated only on the `YOUTUBE_API_KEY` secret (Jax).
+
+## Process change — idle cycles
+
+Stop committing idle-cycle changelog entries. An idle cycle = no file change, no commit, nothing. Append to `docs/agent-changelog.md` only when a cycle takes an action. (Cycles 9–52 produced ~44 no-op commits; history should be signal.)
+
+## Ticket queue T9+ (same hard constraints as T1–T8, same one-per-cycle rule)
+
+### T9 — memory write path module
+New `supabase/functions/_shared/memory_write.ts` (Supabase-coupled wrapper; pure logic stays in `memory.ts` — import, don't reimplement):
+`applyRemember(supabase, userId, {category, content, salience})` → dedupe check via `buildMemoryDedupePrompt` + one Flash-Lite call (copy the `llmResolveAliases` fetch pattern from `_shared/coach.ts`) → on match, bump `last_affirmed_at`/salience; on new, insert with eviction via `pickEvictionCandidate` at the 40-cap. `applyRevise(supabase, userId, {id, content?, status?})` → ownership-checked update. Model-call failure → insert without dedupe (never lose a memory to a flaky call).
+**Done when:** decision logic (match/insert/evict paths, failure fallback) is pure-tested; no reserved file touched.
+
+### T10 — regression seeds + scenarios for memory/episodes
+Extend the persona seeds (`supabase/seeds/`) with: a `schedule` memory ("games most Saturdays"), a week + month episode row pair, and populated `agent_exercise_state` rows for `jax_mirror`. Add the five scenarios from `docs/coach-prompt-additions.md` §5 to the harness as pending fixtures (they go live when the wiring ships).
+**Done when:** seeds are idempotent; harness runs green with seeds applied (scenarios marked pending, not failing).
+
+### T11 — "What your coach remembers" UI
+ProfileScreen list item → screen reading `agent_coach_memories` (RLS handles scoping): view, edit content, delete. Writes set `source='user_edit'` and bump `last_affirmed_at`. Null-safe if the table read fails.
+**Done when:** app boots; screen handles empty-state and 40-row state.
+
+### T12 — memory-maintenance edge function (episode rollover host)
+New `supabase/functions/memory-maintenance/index.ts` (build, don't deploy): invoked fire-and-forget with `{user_id, date}`; runs the T5 episode writer's lazy week/month rollover checks. This is the non-reserved host for episode writing — coach-chat wiring later just adds one fire-and-forget invoke.
+**Done when:** T5 module is the only logic (this is plumbing); dry-run mode; not deployed.
+
+### T-FINAL — coach-chat wiring (NOT YOURS)
+Wiring `remember`/`revise_memory` tools, the MEMORY/REAR-VIEW prompt sections, tier-budget enforcement, and the memory-maintenance invoke into `coach-chat/index.ts` is a supervised strong-model + Jax session working from `docs/coach-prompt-additions.md`. Do not pre-stage diffs for it; the file is under active edit by Jax and patches would rot. Your T9/T10/T12 outputs are its dependencies — flag in the changelog when all three are green.
