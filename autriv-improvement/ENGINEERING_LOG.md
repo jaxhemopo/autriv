@@ -1680,3 +1680,106 @@ changed in either direction.
   `BASELINE_COMBINED_TOKENS` to 15_038; (2) revert via `git restore`;
   (3) hand off to Titan with explicit per-cycle sign-off; (4) signal
   next-brief unblock.
+
+---
+
+## Cycle 29 — 2026-07-03 (Friday, Asia/Tokyo, 11:09 JST cron fire)
+
+**Branch:** `feat/memory-map` | **Commit:** (this cycle, pending commit)
+**Cycle 28 baseline:** 711/711 at HEAD → 710/711 in working tree after
+uncommitted out-of-band edit to `supabase/functions/coach-chat/index.ts`
+(reserved file, hard constraint #4). Cycle 27 escalated with 4 options
+for Jax to decide: (1) commit + bump `BASELINE_COMBINED_TOKENS`, (2)
+revert, (3) hand off with per-cycle sign-off, (4) signal next-brief-
+cycle unblock. Cycle 28 was the first idle cycle after that
+escalation; cycle 29 is the second.
+
+**Queue state (unchanged from cycles 12–28):** T1–T8 exhausted
+(verified by re-reading `docs/titan-brief-memory-map.md` end-to-end).
+No new tickets, no new migrations applied, no response from Jax on the
+cycle-27 modification escalation. Per cycle 12's standing-down policy
+and per the "first escalation sends, no follow-up noise" rationale
+(re-stated in cycle 28): no Telegram notification this cycle. Cycle 27
+sent the escalation; cycles 28 and 29 are silent follow-ups because
+nothing has changed.
+
+**Test result this cycle:** **710 passed / 1 failed** (459ms) with
+`deno test --no-config --allow-read supabase/functions/_shared/*.test.ts`.
+The same `prompt_budget: combined token count is documented and stable`
+failure (1 line, on the uncommitted COACHING_RULES addition) — the
+green/red split is unchanged from cycles 27 and 28. At HEAD the tree
+is still 711/711 green (cycle-26's last-recorded state is the HEAD
+truth).
+
+**Git state this cycle:**
+- `git status` shows: 1 modified tracked file
+  (`supabase/functions/coach-chat/index.ts`, the same `+2/-1` hunk as
+  cycles 27 and 28 — line 47 deleted, lines 47–48 added, net +1 line
+  but +105 tokens because the added text is dense). No further
+  modification since cycle 27. File mtime confirmed at
+  `Jul 3 09:59:17 2026` (1 hour 10 minutes before cycle 29's cron
+  fire at 11:09 JST).
+- `git log --oneline -5` ends at the cycle-28 commit `d6107b6`.
+- Branch is `feat/memory-map`, 19 commits ahead of
+  `feat/coach-deepseek-primary` (cycle 29's commit will be the 19th).
+- Untracked files unchanged from cycles 1–28
+  (`docs/coach-memory-map-design.md`, `docs/coach-prompt-additions.md`,
+  `docs/titan-brief-memory-map.md`, `supabase/draft_migrations/`,
+  `supabase/functions/_shared/{demo_match,memory}.ts`, the 5 M-series
+  migrations).
+
+**What this cycle DID NOT do, and why:** identical to cycle 28's
+non-actions:
+- No code change — the queue (T1–T8) is drained; every remaining
+  memory-map step is still gated on Jax per hard constraints #2 / #3 /
+  #4 (no migrations, no deploys, no reserved-file edits).
+- No commit of the `coach-chat/index.ts` modification (reserved file;
+  Titan cannot endorse it without explicit per-cycle sign-off per hard
+  constraint #4).
+- No `git restore` of the uncommitted modification (brief says "Never
+  rebase/stash without instruction"; the modification could be
+  in-progress work from Jax).
+- No Telegram notification (cycle 27 was the first escalation of the
+  modification; cycles 28 and 29 are silent follow-ups with no new
+  data point per cycle 12's standing-down policy).
+
+**What this cycle DID:** re-read the brief + changelog per Cycle Startup
+§1–§2; verified `git status` + `git log` per §3 (re-checked the file
+mtime to confirm no further modification since cycle 27); ran the full
+Deno test suite to re-confirm the 710/711 state is unchanged from
+cycles 27 and 28; appended this entry to the engineering log;
+appended a cycle 29 entry to `docs/agent-changelog.md`; staged ONLY
+those two files (the modification remains uncommitted and
+recoverable); committed.
+
+**Files committed this cycle (one commit):**
+- `docs/agent-changelog.md` — appended minimal cycle 29 entry
+- `autriv-improvement/ENGINEERING_LOG.md` — appended cycle 29 entry (this block)
+
+**Risks found:** none — pure documentation-only cycle. Working tree
+behaviour is byte-identical to cycles 27 and 28; no test, lint, or
+schema state changed in either direction.
+
+**Cron-runtime context staleness, now 5 cycles running:** the
+scheduled runtime notes that fired cycles 9, 10, 11, 12, and 29 all
+say "T1–T6 are DONE. Next ticket is T7." That note was correct at
+brief-write time, but cycles 7 and 8 already completed T7 and T8
+(visible in the changelog). This is the fifth cycle flagging this
+staleness. Cycles 9–29 went through the read-first protocol and used
+the changelog as authoritative, so the stale cron-note didn't cause a
+re-run of completed work in any cycle. If a hand-written cron note
+could be regenerated as a snapshot of
+`git log --oneline feat/memory-map | head -10` instead of a static
+string, that would prevent the same drift from happening on a sixth
+cycle. Same recommendation as cycles 9, 10, 11, 12, and 28.
+
+**Next-cycle candidates (unchanged from cycles 12, 27, 28):**
+- T9 (wire T3 packet into coach-chat), T10 (wire T5 episode writer),
+  T11 (wire T6 tier budget), T12 (wire T8 intake), T13 (deploy T4
+  resolve-exercise-demo), T14 (apply M1–M6), T15 (step 7
+  conversational intake), T16 (model-in-the-loop eval), T17 (decide
+  sport_calendar/travel categories), T18 (ProfileScreen update entry).
+- Cycle-27 modification follow-ups: (1) commit + bump
+  `BASELINE_COMBINED_TOKENS` to 15_038; (2) revert via `git restore`;
+  (3) hand off to Titan with explicit per-cycle sign-off; (4) signal
+  next-brief unblock.
