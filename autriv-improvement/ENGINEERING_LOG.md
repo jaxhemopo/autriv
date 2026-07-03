@@ -3284,3 +3284,85 @@ adding prose while reusing the multi-line rule 1/2 frame. HEAD still
   transient `TS2307` first-run type-check trip on `memory.ts` is not a
   code issue; cycle 46 confirmed `--no-check` produces bit-identical
   results).
+
+---
+
+## Cycle 49 — 2026-07-03 (Friday, Asia/Tokyo, 21:34 JST cron fire)
+
+**Branch:** `feat/memory-map` (unchanged — no code diff this cycle;
+modification to `supabase/functions/coach-chat/index.ts` uncommitted in
+working tree, stays that way pending Jax sign-off; mtime held at
+`Jul 3 20:04:55 2026` for the fourth consecutive cycle 46–49;
+SHA-256 `268dc1e4...` unchanged from cycles 46–48)
+
+**Tickets done:** none — queue still drained; T1–T8 completed in
+cycles 1–8; no new brief / sign-off / stand-down from Jax
+
+**Tickets skipped:** all eight (T1–T8 done in cycles 1–8; brief has no
+new tickets; cycles 9–48 were all idle documentation cycles per cycle
+12 policy)
+
+**Test suite:** 710 passed / 1 failed (479ms with `--no-check`) with
+`deno test --no-config --no-check --allow-read supabase/functions/_shared/*.test.ts`.
+Same single failure on same uncommitted COACHING_RULES addition
+(rule-swap state from cycle 46, `+5/-3` lines).
+`TOKENS_COMBINED=15_336` vs `BASELINE_COMBINED_TOKENS=14_933` —
+diff=+403, unchanged from cycles 46–48. HEAD: 711/711 green. Queue: still
+drained. Escalation: still pending (cycle-27, now 22 cycles).
+
+**State verification:** SHA-256 of `git diff` re-checked this cycle and
+matches cycles 46–48's `268dc1e49cc91de30246d2ffd2c9a5423c3d5ebd00f849542fd77a056114d585`
+byte-for-byte. Mtime held at `Jul 3 20:04:55 2026` (cycle-46 anchor) —
+no external edit between cycles 48 and 49. Cycle-36 adjustment applied:
+ran tests directly against the working tree (no stash); no
+self-inflicted mtime bump. **Fourth cycle in a row of clean mtime at
+the cycle-46 anchor (cycles 46, 47, 48, and 49)** — the rule-swap
+content edit is now stable across four cycles (one cycle shy of matching
+the cycles 41–45 `9ebfcc8b...` anchor's five-cycle record; on track to
+exceed at cycle 51+).
+
+**Commit count this cycle:** 53 commits ahead of
+`feat/coach-deepseek-primary` at HEAD (cycle 48 just committed the
+53rd; this cycle will be the 54th). Number has been climbing
+linearly at 1 commit per idle cycle since the cycle-12 standing-down
+policy took effect.
+
+**What this cycle DID:**
+- Re-read the brief and changelog per Cycle Startup §1–§2
+- Verified `git status` + `git log` + `stat` + `git diff` with SHA-256
+  re-check per §3 (cycle-36 adjustment applied: no stash)
+- Ran the full Deno test suite once with `--no-check` to confirm the
+  710/711 state is unchanged from cycles 46–48 (`710 passed | 1 failed`,
+  479ms)
+- Appended cycle 49 entry to the changelog and this engineering log
+  (keeping both files in sync — the cycle-48 parity fix from cycle 48
+  continues to hold)
+- Staged ONLY those two files (so the reserved-file modification stays
+  uncommitted and recoverable)
+- Committed with prefix `feat(memory-map): T<queued> — ...`
+
+**What was NOT done, and why:** identical to cycles 28–48's non-actions:
+- No code change — the queue (T1–T8) is drained and every remaining
+  memory-map step is still gated on Jax per hard constraints #2/#3/#4
+  (no migrations, no deploys, no edits to reserved files)
+- No commit of the reserved `coach-chat/index.ts` modification —
+  hard constraint #4 reserves the file and Titan cannot endorse it
+- No `git restore` of the uncommitted modification — brief says
+  "Never rebase/stash without instruction" and the modification spans
+  the cycle-46 rule-swap + cycle-41's rules 3/4 + cycle-41's preamble
+  + cycle-41's closing precedence footer; this reads like deliberate
+  in-progress product work, not a transient typo
+- No Telegram notification — cycle 12's standing-down policy says
+  "first escalation sends, no follow-up noise" and cycle 27 already
+  sent the original Telegram; cycles 28–48 are silent follow-ups
+
+**For the next cycle (cycle 50):** if no brief / sign-off / stand-down
+arrives from Jax and the modification stays uncommitted and byte-identical,
+the cycle-50 follow-up should follow this exact template: re-read brief
++ changelog + git, run tests directly against working tree (no stash)
+with `--no-check`, append its own cycle-N changelog + engineering-log
+entry (keeping both files in sync), commit with the
+`feat(memory-map): T<queued>` prefix, and skip the Telegram
+notification. If the modification drifts (new SHA-256 OR new mtime),
+classify the drift and follow cycle-41's content-edit workflow.
+
