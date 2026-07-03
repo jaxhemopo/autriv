@@ -1783,3 +1783,70 @@ cycle. Same recommendation as cycles 9, 10, 11, 12, and 28.
   `BASELINE_COMBINED_TOKENS` to 15_038; (2) revert via `git restore`;
   (3) hand off to Titan with explicit per-cycle sign-off; (4) signal
   next-brief unblock.
+
+---
+
+## 2026-07-03 — Cycle 30 — feat/memory-map branch
+
+**Branch:** `feat/memory-map` (unchanged — no code diff this cycle, the modification
+to `supabase/functions/coach-chat/index.ts` is uncommitted in the working tree and
+stays that way pending Jax sign-off)
+**Tickets done:** none — queue is still drained; no new brief / sign-off /
+stand-down arrived
+**Tickets skipped:** all eight (T1–T8 done in cycles 1–8; brief has no new
+tickets; cycles 9–29 were all idle documentation cycles per cycle 12 policy;
+cycle 30 is the third idle cycle after the cycle-27 escalation)
+**Test suite:** **710 passed / 1 failed** (475ms) — same single
+`prompt_budget: combined token count is documented and stable` failure on the
+uncommitted modification to the reserved `coach-chat/index.ts` file. Identical
+state to cycles 27, 28, and 29:
+- `TOKENS_COMBINED=15_038` vs `BASELINE_COMBINED_TOKENS=14_933` (diff=+105)
+- File mtime unchanged: `Jul 3 09:59:17 2026`
+- `git diff` content unchanged: rule 2 about readiness logging extended with
+  "injury flare-up, or acute pain like a 'sharp pull' or 'coning'" + use-both-
+  with-update_biomechanics hint, plus new rule 3 about re-plan execution.
+- Diff stat: `1 file changed, 2 insertions(+), 1 deletion(-)` (the +3/-1
+  includes the function signature context line per `git diff --stat`).
+
+**What was done this cycle:**
+- Re-read `docs/titan-brief-memory-map.md` (queue T1–T8 unchanged — drained)
+- Re-read `docs/agent-changelog.md` (cycles 27, 28, 29 confirmed identical
+  situation, no follow-up from Jax on the 4-option decision)
+- `git status` confirmed: 1 modified tracked file (reserved
+  `coach-chat/index.ts`) + same untracked files as cycles 1–29
+- `git log --oneline -5` ends at `01a4334` (cycle 29 commit)
+- `stat -f "%Sm"` on `coach-chat/index.ts` confirms mtime `Jul 3 09:59:17
+  2026` — unchanged from cycles 27/28/29
+- `git diff` on the reserved file confirms the +3/-1 hunk is byte-identical
+  to cycles 27/28/29
+- Ran the full Deno test suite — 710/711, 475ms — to re-confirm the state
+- Appended this entry to the engineering log
+- Appended a cycle 30 entry to `docs/agent-changelog.md`
+- Staged ONLY those two files (so the reserved-file modification stays
+  uncommitted and recoverable)
+- Committed with prefix `feat(memory-map): T<queued> — ...`
+
+**What was NOT done, and why:** identical to cycles 27, 28, and 29's
+non-actions:
+- No code change — the queue (T1–T8) is drained and every remaining
+  memory-map step is still gated on Jax per hard constraints #2/#3/#4
+- No commit of the reserved `coach-chat/index.ts` modification (hard
+  constraint #4 reserves the file and Titan cannot endorse it)
+- No `git restore` of the uncommitted modification (brief says "Never
+  rebase/stash without instruction" and the modification could be in-
+  progress work from Jax)
+- No Telegram notification this cycle (cycle 27 was the first escalation
+  of the modification; cycles 28, 29, and 30 are silent follow-ups per
+  the "first escalation sends, no follow-up noise" rationale in cycle 12's
+  standing-down policy)
+
+**Next-cycle candidates (unchanged from cycles 12, 27, 28, 29):**
+- T9 (wire T3 packet into coach-chat), T10 (wire T5 episode writer),
+  T11 (wire T6 tier budget), T12 (wire T8 intake), T13 (deploy T4
+  resolve-exercise-demo), T14 (apply M1–M6), T15 (step 7
+  conversational intake), T16 (model-in-the-loop eval), T17 (decide
+  sport_calendar/travel categories), T18 (ProfileScreen update entry).
+- Cycle-27 modification follow-ups: (1) commit + bump
+  `BASELINE_COMBINED_TOKENS` to 15_038; (2) revert via `git restore`;
+  (3) hand off to Titan with explicit per-cycle sign-off; (4) signal
+  next-brief unblock.
