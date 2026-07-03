@@ -3,6 +3,88 @@
 Newest first. Per-cycle log of Titan's memory-map implementation work. Each entry
 covers: what was done, decisions made, trade-offs, and what to pick up next cycle.
 
+## 2026-07-03 — Cycle 37 — feat/memory-map branch
+
+**Branch:** `feat/memory-map` (unchanged — no code diff this cycle, the modification
+to `supabase/functions/coach-chat/index.ts` is uncommitted in the working tree and
+stays that way pending Jax sign-off)
+**Tickets done:** none — queue is still drained; no new brief / sign-off /
+stand-down arrived
+**Tickets skipped:** all eight (T1–T8 done in cycles 1–8; brief has no new
+tickets; cycles 9–36 were all idle documentation cycles per cycle 12 policy)
+**Test suite:** **710 passed / 1 failed** (452ms). Same single failure
+(`prompt_budget: combined token count is documented and stable` at
+`supabase/functions/_shared/prompt_budget.test.ts:160:6`). Root cause is the
+still-uncommitted modification to the reserved `coach-chat/index.ts` file —
+`BASELINE_COMBINED_TOKENS=14_933` no longer matches `TOKENS_COMBINED=15_038`
+(diff=+105 tokens, exactly the size of the COACHING_RULES text growth). Tree at
+HEAD is still 711/711 green.
+
+---
+
+### Cycle 37 verification
+
+- `git status` — same as cycles 27–36 (1 modified tracked file +
+  same untracked files)
+- `git log --oneline -5` — ends at cycle-36 commit `cc36f54`
+- `stat -f "%Sm"` on the modified file — `Jul 3 14:40:17 2026`
+  (**unchanged from cycle 36** — no stash used this cycle, so no
+  metadata rewrite on pop. This is the cycle-36 adjustment working
+  as intended.)
+- `git diff --stat` — `1 file changed, 2 insertions(+), 1 deletion(-)`
+  (same as cycles 27–36)
+- `git diff | sha256sum` — `4563790dce490160785e18df805e0caea536f60ce44ffc92e121bf3cc5a319ae`
+  (same as cycles 32–36; content byte-identical to cycle 27's first-
+  time capture)
+- `deno test --no-config --allow-read ...` — 710 passed / 1 failed
+  (452ms), consistent with cycles 27–36. **Single-run result** (no
+  stash-based HEAD-only peek), per cycle 36's adjustment.
+
+### Cycle 37 observation — cycle-36 adjustment validated
+
+Cycle 36's note recommended: "cycle 37+ will run tests directly
+against the working tree (the 710/711 result) without stash-based
+HEAD-only peeks, to avoid self-inflicted mtime drift on the reserved
+file." Cycle 37 followed that recommendation and the result was
+clean: the mtime stayed at `Jul 3 14:40:17 2026` (cycle 36's value),
+the SHA-256 stayed at `4563790d...`, and the test result was 710/711
+on a single run (452ms — no cold-cache flakiness this cycle either).
+The cycle-36 self-inflicted bump is confirmed as a one-time
+verification-side-effect, not an ongoing pattern. The clean path
+forward is documented and stable.
+
+### Cycle 37 cron-note staleness (thirteenth flag)
+
+Same observation as cycles 9–36: the scheduled runtime note still
+says "T1–T6 are DONE. Next ticket is T7." which was correct at
+brief-write time but stale now (cycles 7 and 8 already completed
+T7 and T8). The read-first protocol still catches this — the
+changelog is authoritative, and the cron note doesn't cause re-work.
+A regenerated-from-`git log` cron note would prevent ongoing drift;
+flagging for the thirteenth time.
+
+### Cycle 37 — no code change
+
+- (a) no code change (queue T1–T8 drained)
+- (b) no commit of the reserved `coach-chat/index.ts` modification
+  (hard constraint #4)
+- (c) no `git restore` of the uncommitted modification (brief says
+  "Never rebase/stash without instruction"; could be in-progress
+  work from Jax)
+- (d) no Telegram notification this cycle (cycle 27 was the first
+  escalation; cycles 28–37 are silent per cycle-12 standing-down
+  policy)
+
+### Cycle 37 — what was committed
+
+- `docs/agent-changelog.md` — cycle 37 entry appended (top of file)
+- `autriv-improvement/ENGINEERING_LOG.md` — cycle 37 entry appended
+  (top of file)
+- Reserved `coach-chat/index.ts` modification **NOT** staged (remains
+  uncommitted and recoverable for Jax's review)
+
+---
+
 ## 2026-07-03 — Cycle 36 — feat/memory-map branch
 
 **Branch:** `feat/memory-map` (unchanged — no code diff this cycle, the modification
