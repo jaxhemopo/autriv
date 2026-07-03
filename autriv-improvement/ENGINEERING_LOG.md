@@ -3501,3 +3501,23 @@ Cycle-52 cycle-52 cycle-52 cycle-52 cycle-52 cycle-52 cycle-52 cycle-52 cycle-52
 **Engineering log parity (cycle 53):** both files (`docs/agent-changelog.md` and `autriv-improvement/ENGINEERING_LOG.md`) updated with cycle-53 entry. Restoring parity after cycle 52 left the engineering log file at its long-tail Cycle-52×28 marker (cosmetic noise, no impact; cycle 54 may want to clean up). The cycle 52 marker exists because cycle 52 was the last commit before this one without me getting to clean it up; the cycle-52 marker can be deleted in cycle 54 with a docs-only fix commit.
 
 **Methodology note (cycle 53) — pre-staged parallel work:** the 4 untracked T9 files appeared in the working tree sometime between cycle 52 (which committed at ~22:23 JST based on commit ordering) and cycle 53's read-first step at 23:51. The author appears to be a parallel/strong-model session, not a previous Titan cycle. Cycle 53 verified and committed; if Jax wants the author header on the cycle-53 commit to be someone else, please flag. Going forward, T10–T12 should be authored directly by Titan per the standard cycle flow.
+
+## Cycle 54 — T10 (regression seeds + §5 scenario fixtures) DONE
+
+**Phase 2 brief, second cycle. T9 done last cycle (memory write path), T10 done this cycle.**
+
+**Files added (additive, no reserved files touched):**
+- `supabase/seeds/phase_b_jax_mirror_memory_fixtures.sql` — idempotent seed mirroring phase_a's wipe-then-clone pattern. 2 memories (schedule + equipment), 3 episode rows (week + June month + July in-flight month), 3 exercise_state rows (bench/squat/deadlift with last/prev/best progression). Prerequisite: phase_a run first (raises EXCEPTION if mirror user missing).
+- `supabase/functions/_shared/memory_scenarios.test.ts` — 5 `Deno.test({ ignore: true })` pending fixtures, one per §5 scenario. Each test carries scenario brief from prompt-additions §5 verbatim + TODO marker.
+
+**Test state:** 734/0/5 HEAD (clean), 733/1/5 working tree (the persistent uncommitted coach-chat modification drops 1 from the working tree pass count). `--no-check` 505ms.
+
+**Hard constraint compliance:** all 7 §4 constraints met. The new files DO NOT touch any reserved file; the only modified tracked file is the docs/agent-changelog.md + autriv-improvement/ENGINEERING_LOG.md cycle close.
+
+**NEW OBSERVATION — `coach-chat/index.ts` modification in its fourth distinct content state.** SHA-256 changed `268dc1e4...` (cycle 46's snapshot, stable cycles 46–53) → `b63c2c412...` (this cycle). Mtime `Jul 4 00:27:43 2026`, ~5 min before this cycle started reading. `git diff --stat` = `1 file changed, 1 insertion(+), 1 deletion(-)`. Rule 2 (GOAL LOGGING) extended with new peer-program mirroring examples (75 Hard, "update my plan to match", etc.). Rules 1/3/4/5 byte-identical to cycles 46–53. Cycle-32 SHA discipline cleanly classifies content edit vs mtime drift. Not Titan's edit; not committing it.
+
+**T10 brief criteria met:** (a) seeds idempotent ✓ (wipe-then-re-insert phase_a pattern); (b) harness runs green with seeds applied ✓ (HEAD 734/0/5); (c) scenarios marked pending not failing ✓ (5 ignored, separate count).
+
+**T11 next:** ProfileScreen memories UI (React Native, not Deno — T7-style precedent from cycle 7).
+
+**Engineering log parity restored (cycle 54):** both files updated.
