@@ -2726,3 +2726,79 @@ and 31's non-actions:
   reproducible byte-for-byte across Deno 2.8.3 cold-cache runs (the
   transient `TS2307` first-run type-check trip on `memory.ts` is not a
   code issue).
+
+## Cycle 42 — 2026-07-03 (Friday, Asia/Tokyo, 17:32 JST cron fire)
+
+**Branch:** `feat/memory-map` (unchanged — no code diff this cycle, the
+modification to `supabase/functions/coach-chat/index.ts` is uncommitted
+in the working tree and stays that way pending Jax sign-off; cycle 41
+captured the content edit's new SHA-256 `9ebfcc8b...`, cycle 42
+re-verified it unchanged)
+
+**Tickets done:** none — queue is still drained; no new brief / sign-off /
+stand-down arrived
+
+**Tickets skipped:** all eight (T1–T8 done in cycles 1–8; brief has no
+new tickets; cycles 9–41 were all idle documentation cycles per cycle
+12 policy)
+
+**Test suite:** **710 passed / 1 failed** (470ms) with
+`deno test --no-config --allow-read supabase/functions/_shared/*.test.ts`.
+Same single failure (`prompt_budget: combined token count is documented
+and stable`) on the same uncommitted COACHING_RULES addition (now
+`+5/-3` lines per cycle 41's discovery — new rule 4 + preamble/closing
+extensions). `TOKENS_COMBINED=15_302` vs `BASELINE_COMBINED_TOKENS=14_933`
+— diff=+369 tokens, unchanged from cycle 41 (vs cycles 27–40's +105).
+At HEAD the tree is still 711/711 green (the modification is uncommitted
+and isolated to the working tree).
+
+**State verification:** SHA-256 of `git diff` re-checked this cycle and
+matches cycle 41's `9ebfcc8bc204a6c0aeef4c498acd61fbb0df2792a8fdfae8009a50c9224d7f36`
+byte-for-byte. Mtime held at `Jul 3 16:55:03 2026` (cycle-41 anchor) —
+no external edit between cycles 41 and 42. Cycle-36 adjustment applied:
+ran tests directly against the working tree (no stash); no
+self-inflicted mtime bump.
+
+**What this cycle DID:**
+- Re-read the brief and changelog per Cycle Startup §1–§2
+- Verified `git status` + `git log` + `stat` + `git diff` with SHA-256
+  re-check per §3 (cycle-36 adjustment applied: no stash)
+- Ran the full Deno test suite once to confirm the 710/711 state is
+  unchanged from cycle 41 (`710 passed | 1 failed`, 470ms)
+- Appended cycle 42 entry to the changelog and this engineering log
+- Staged ONLY those two files (so the reserved-file modification stays
+  uncommitted and recoverable)
+- Committed with prefix `feat(memory-map): T<queued> — ...`
+
+**What was NOT done, and why:** identical to cycles 28–41's non-actions:
+- No code change — the queue (T1–T8) is drained and every remaining
+  memory-map step is still gated on Jax per hard constraints #2/#3/#4
+- No commit of the reserved `coach-chat/index.ts` modification (hard
+  constraint #4 reserves the file and Titan cannot endorse it)
+- No `git restore` of the uncommitted modification (brief says "Never
+  rebase/stash without instruction" and the modification could be in-
+  progress work from Jax)
+- No Telegram notification this cycle (cycle 27 was the first escalation
+  of the modification; cycles 28–41 are silent follow-ups per the
+  "first escalation sends, no follow-up noise" rationale in cycle 12's
+  standing-down policy)
+- No change to `prompt_budget.test.ts` BASELINE constants (that would
+  silently endorse the uncommitted reserved-file change)
+
+**Next-cycle candidates (unchanged from cycles 12, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41):**
+- T9 (wire T3 packet into coach-chat), T10 (wire T5 episode writer),
+  T11 (wire T6 tier budget), T12 (wire T8 intake), T13 (deploy T4
+  resolve-exercise-demo), T14 (apply M1–M6), T15 (step 7
+  conversational intake), T16 (model-in-the-loop eval), T17 (decide
+  sport_calendar/travel categories), T18 (ProfileScreen update entry).
+- Cycle-27 modification follow-ups: (1) commit + bump
+  `BASELINE_COMBINED_TOKENS` to `15_302` (and matching CHARS/WORD
+  constants per the test docstring) — note cycle-41 widened this
+  from `15_038` to `15_302` because of new rule 4 + preamble/closing
+  extensions; (2) revert via `git restore`; (3) hand off to Titan
+  with explicit per-cycle sign-off; (4) signal next-brief unblock.
+- Optional brief polish: add `--no-check` to the standard test command
+  in `docs/titan-brief-memory-map.md` to make the 710/711 baseline
+  reproducible byte-for-byte across Deno 2.8.3 cold-cache runs (the
+  transient `TS2307` first-run type-check trip on `memory.ts` is not a
+  code issue).

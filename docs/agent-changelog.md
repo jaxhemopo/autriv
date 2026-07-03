@@ -4,6 +4,119 @@ Newest first. Each entry is a change to the agent's **prompt, action protocol, o
 the reasoning. Read this first (then `agent-brief.md` for the full current source) to see deltas
 without re-reading everything. Hand-maintained as we iterate.
 
+- **`feat/memory-map` cycle 42 — modification situation unchanged from cycle 41 (which discovered the first content edit since cycle 27); fifteenth idle cycle after the cycle-27 escalation (no Telegram notification per cycle-12 standing-down policy; cycle-36 adjustment applied cleanly again — no stash, mtime unchanged from cycle 41)** (feat/memory-map branch).
+  - **State is byte-identical to cycle 41.** Re-verified by re-reading the brief
+    + changelog + git state per Cycle Startup §1–§3. The uncommitted modification
+    to the reserved `supabase/functions/coach-chat/index.ts` (now `+5/-3` lines
+    — see cycle 41 for the breakdown: new rule 4 "RE-PLAN EXECUTION" + extended
+    rule 1 preamble + extended closing line) has not changed content-wise since
+    cycle 41. **Same `git diff` SHA-256 hash
+    `9ebfcc8bc204a6c0aeef4c498acd61fbb0df2792a8fdfae8009a50c9224d7f36`**
+    as cycle 41 (recomputed this cycle — first SHA-256 capture after the cycle-41
+    content edit). **Mtime unchanged this cycle**
+    (`Jul 3 16:55:03 2026`) because this cycle followed cycle 36's
+    adjustment note: NO `git stash` was used; tests were run directly
+    against the working tree. **Second cycle in a row of clean mtime
+    (cycles 41 and 42)** — the cycle-41 external edit's mtime is
+    stable. Same untracked files as cycles 1–41. Branch is still
+    `feat/memory-map`, 29 commits ahead of
+    `feat/coach-deepseek-primary` (cycle 42's commit will be the 30th;
+    cycle 41 added the 29th). No new brief, no migration landed, no
+    follow-up response from Jax on the cycle-27 escalation's 4-option
+    decision.
+  - **Working-tree test result:** **710 passed / 1 failed** (470ms) with
+    `deno test --no-config --allow-read supabase/functions/_shared/*.test.ts`.
+    Same single failure (`prompt_budget: combined token count is
+    documented and stable` at
+    `supabase/functions/_shared/prompt_budget.test.ts:160:6`) on the
+    same uncommitted COACHING_RULES addition (now `+5/-3` per cycle 41).
+    `TOKENS_COMBINED=15_302` vs `BASELINE_COMBINED_TOKENS=14_933` —
+    diff=+369 tokens, unchanged from cycle 41 (vs cycles 27–40's +105).
+    At HEAD the tree is still 711/711 green.
+  - **No new observation this cycle.** Pattern holds exactly:
+    SHA-256 unchanged from cycle 41, mtime unchanged from cycle 41,
+    710/711 unchanged from cycle 41. Cycle 42 is the second cycle in
+    a row (41, 42) where the mtime held at `Jul 3 16:55:03 2026`, which
+    further validates that the cycle-36 adjustment (no stash,
+    direct-working-tree test) is the stable verification path. Going
+    forward, cycle 43+ should keep using the direct-working-tree test
+    path.
+  - **What this cycle DID NOT do, and why:** identical to cycles 28–41's
+    non-actions: (a) no code change (queue T1–T8 is drained; every
+    remaining memory-map step is still gated on Jax per hard constraints
+    #2 / #3 / #4); (b) no commit of the reserved `coach-chat/index.ts`
+    modification (hard constraint #4 reserves the file and Titan cannot
+    endorse it); (c) no `git restore` of the uncommitted modification
+    (brief says "Never rebase/stash without instruction" and the
+    modification could be in-progress work from Jax); (d) no Telegram
+    notification this cycle (cycle 27 was the first escalation of the
+    modification; cycles 28–41 are silent follow-ups per the
+    "first escalation sends, no follow-up noise" rationale in cycle 12's
+    standing-down policy).
+  - **What this cycle DID do:** re-read the brief and changelog per
+    Cycle Startup §1–§2; verified `git status` + `git log` + `stat` +
+    `git diff` with SHA-256 re-check per §3 (cycle-36 adjustment
+    applied: no stash); ran the full Deno test suite once on the
+    working tree to re-confirm the 710/711 state is unchanged from
+    cycle 41 (`710 passed | 1 failed`, 470ms); appended this entry
+    to the changelog; appended a cycle 42 entry to
+    `autriv-improvement/ENGINEERING_LOG.md`; staged ONLY those two
+    files (the modification remains uncommitted and recoverable);
+    committed.
+  - **Branch note:** `git log --oneline -5` ends at the cycle-41
+    commit `c2a7f65`. Working tree: 1 modified tracked file (reserved
+    `coach-chat/index.ts`, the in-progress COACHING_RULES addition
+    now at `+5/-3` lines per cycle 41; mtime `Jul 3 16:55:03 2026` —
+    same as cycle 41, no bump this cycle; content SHA-256
+    byte-identical to cycle 41's first-time-capture-after-content-edit
+    = `9ebfcc8b...`) + the same untracked files as cycles 1–41.
+  - **Note for Jax — cycle-27 escalation status (still pending, 15 cycles
+    now):** the 4-option decision is still pending. Options remain:
+    (1) commit + bump `BASELINE_COMBINED_TOKENS` to `15_302` (and
+    `BASELINE_COMBINED_CHARS` + `BASELINE_WORD_TOKENS` per the
+    test docstring) — note: cycle 41 widened this from `15_038` to
+    `15_302` because of the new rule 4 + preamble/closing extensions,
+    so option (1) constants need to reflect the cycle-41 magnitudes
+    not the cycle-27 magnitudes; (2) revert via `git restore`; (3) hand
+    off the change to Titan with explicit per-cycle sign-off to touch
+    the reserved file + bump the baseline constants in the same cycle
+    (cleanest single-reviewable-commit path); (4) tell Titan the next
+    brief cycle (T9+) is unblocked. Cycle 27 sent the Telegram
+    escalation; cycles 28–42 did not re-send (no new data point
+    worth re-noting). The text addition fits the 10% headroom budget
+    (15_302 < 16_500), so no `MAX_PROMPT_TOKENS` bump is needed for
+    option (1) — just the baseline constants.
+  - **Note for Jax — cron-runtime context staleness, 18 cycles running:**
+    the scheduled runtime notes that fired cycles 9, 10, 11, 12, 28,
+    30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, AND THIS CYCLE (42)
+    all say "T1–T6 are DONE. Next ticket is T7." That note was
+    correct at brief-write time, but cycles 7 and 8 already completed
+    T7 and T8 (visible in the changelog above). This is the eighteenth
+    cycle flagging this staleness. Cycles 9–41 went through the
+    read-first protocol and used the changelog as authoritative, so
+    the stale cron-note didn't cause a re-run of completed work in any
+    cycle. If a hand-written cron note could be regenerated as a
+    snapshot of `git log --oneline feat/memory-map | head -10` instead
+    of a static string, that would prevent the same drift from
+    happening on a nineteenth cycle. Same recommendation as cycles 9,
+    10, 11, 12, 28, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, and 41.
+  - **Note for Jax — cycle-41 SHA-capture-of-content-edit discipline
+    now stable for two cycles (41, 42):** cycle 41 established the
+    `9ebfcc8b...` hash for the cycle-41 content edit, and cycle 42
+    re-verified it unchanged. The byte-identity invariant now has
+    two anchor points: `4563790d...` (cycles 27–40, content unchanged)
+    and `9ebfcc8b...` (cycles 41+, content unchanged). Any future
+    SHA change will be classified as a new content edit.
+  - **Open work candidates if Jax wants to extend the brief**
+    (unchanged from cycles 12, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+    36, 37, 38, 39, 40, 41): T9 (wire T3 packet), T10 (wire T5
+    episode writer), T11 (wire T6 tier budget), T12 (wire T8 intake),
+    T13 (deploy T4 resolve-exercise-demo), T14 (apply M1–M6), T15
+    (step 7 conversational intake), T16 (model-in-the-loop eval), T17
+    (decide sport_calendar/travel categories), T18 (ProfileScreen
+    update entry).
+  - Skipped: nothing — there is nothing left to skip.
+
 - **`feat/memory-map` cycle 41 — FIRST CONTENT EDIT to the uncommitted reserved `supabase/functions/coach-chat/index.ts` modification since cycle 27's initial capture; modification grew from `+2/-1` to `+5/-3` lines (new rule 4 "RE-PLAN EXECUTION" + extended rule 1 preamble "highest-priority logging rule — do not collapse into other actions" + extended closing line "SAFETY/MEDICAL RED FLAG reply text still takes precedence"); diff SHA-256 CHANGED `4563790d...` → `9ebfcc8b...` (this is the first SHA-256 change since cycle 32 introduced SHA capture); test failure widened `15_038`→`15_302` (diff from baseline `+105`→`+369`); still no Jira/Jax response on cycle-27's 4-option decision; fourteenth idle cycle after the escalation per cycle-12 standing-down policy; mtime bumped to `Jul 3 16:55:03 2026` (external edit at 16:55, this cycle ran at 17:02)** (feat/memory-map branch).
   - **NEW OBSERVATION (the long-stable 14-cycle-old modification is no longer byte-identical):** this cycle discovered that the uncommitted modification to the reserved `supabase/functions/coach-chat/index.ts` is now **larger** than what cycles 27–40 reported. The working-tree diff has grown from `1 file changed, 2 insertions(+), 1 deletion(-)` to `1 file changed, 5 insertions(+), 3 deletions(-)`. The diff SHA-256 CHANGED from `4563790dce490160785e18df805e0caea536f60ce44ffc92e121bf3cc5a319ae` (cycles 32–40) to `9ebfcc8bc204a6c0aeef4c498acd61fbb0df2792a8fdfae8009a50c9224d7f36` (this cycle). That is the first SHA-256 change since cycle 32 introduced SHA capture (10 cycles ago). The mtime also changed from `Jul 3 14:40:17 2026` (cycles 36–40) to `Jul 3 16:55:03 2026` (this cycle) — the diff is timestamped 16:55, this cycle ran at 17:02, so the edit landed about 7 minutes before this cycle started. The content additions are: (a) **new rule 4** "RE-PLAN EXECUTION: If a tool was blocked by the safety backstop and you are asked to rewrite it, ONLY output the corrected tool call (e.g., the fixed adapt_card). DO NOT repeat previous successful actions (like log_readiness, set_goal, or update_biomechanics) that were already executed in this turn."; (b) **extended rule 1 preamble** — rule 1 now opens "(highest-priority logging rule — do not collapse into other actions):"; (c) **extended closing line** — was "Skipping them because you are busy pushing back or adapting the card is a failure mode.", now "Skipping them because you are busy pushing back on safety or adapting the card is a failure mode. SAFETY/MEDICAL RED FLAG reply text still takes precedence — these rules only ensure longitudinal data capture co-occurs with the coach's reply." Per cycle 32's note ("if [the SHA] changes in a future cycle that's a content edit, not just an mtime bump"), this is now a confirmed **content edit**, not an mtime-only drift. The 14-cycle-old byte-identity invariant is broken.
   - **Working-tree test result:** **710 passed / 1 failed** (482ms) with `deno test --no-config --allow-read supabase/functions/_shared/*.test.ts`. Same single failure (`prompt_budget: combined token count is documented and stable` at `supabase/functions/_shared/prompt_budget.test.ts:160:6`), now widened: `TOKENS_COMBINED=15_302` vs `BASELINE_COMBINED_TOKENS=14_933` — **diff `+369` tokens, unchanged direction but 3.5× the cycles-27–40 `+105` magnitude**. At HEAD the tree is still 711/711 green (the modification is still uncommitted, so HEAD hasn't absorbed it yet).
