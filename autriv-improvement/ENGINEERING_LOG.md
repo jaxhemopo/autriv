@@ -3,6 +3,26 @@
 Newest first. Per-cycle log of Titan's memory-map implementation work. Each entry
 covers: what was done, decisions made, trade-offs, and what to pick up next cycle.
 
+## Cycle 44 — 2026-07-03 (Friday, Asia/Tokyo, 19:00 JST cron fire)
+
+**Branch:** `feat/memory-map` (unchanged — no code diff this cycle;
+modification to `supabase/functions/coach-chat/index.ts` uncommitted in
+working tree, stays that way pending Jax sign-off; mtime held at
+`Jul 3 16:55:03 2026` for the fourth consecutive cycle 41–44;
+SHA-256 `9ebfcc8b...` unchanged from cycles 41–43)
+
+**Tickets done:** none — queue still drained; T1–T8 completed in
+cycles 1–8; no new brief / sign-off / stand-down from Jax
+
+**Test suite:** 710 passed / 1 failed (464ms) with
+`deno test --no-config --allow-read supabase/functions/_shared/*.test.ts`.
+Same single failure on same uncommitted COACHING_RULES addition (`+5/-3`).
+`TOKENS_COMBINED=15_302` vs `BASELINE_COMBINED_TOKENS=14_933` — diff=+369.
+HEAD: 711/711 green. Queue: still drained. Escalation: still pending
+(cycle-27, now 17 cycles).
+
+---
+
 ## Cycle 43 — 2026-07-03 (Friday, Asia/Tokyo, 18:05 JST cron fire)
 
 **Branch:** `feat/memory-map` (unchanged — no code diff this cycle, the
