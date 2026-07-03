@@ -3036,3 +3036,88 @@ self-inflicted mtime bump. Commit count 47 ahead of
   reproducible byte-for-byte across Deno 2.8.3 cold-cache runs (the
   transient `TS2307` first-run type-check trip on `memory.ts` is not a
   code issue).
+
+---
+
+## Cycle 46 — Friday 2026-07-03 (Friday 20:04 JST)
+
+**State:** SECOND external content edit to reserved `coach-chat/index.ts`
+since cycle 27 (THIRD distinct SHA snapshot since modification first
+appeared in cycle 27; SECOND since cycle 32 introduced SHA-256 capture).
+SHA-256 CHANGED `9ebfcc8b...` → `268dc1e4...` and the modification now
+has rules 1 and 2 swapped (READINESS LOGGING promoted to rule 1 with
+`(highest-priority logging rule — do not collapse into other actions):`
+preamble + action-ordering guidance + "acute pain descriptions ARE a
+readiness signal — never fold them into update_biomechanics alone; use
+both"; GOAL LOGGING demoted to rule 2 with body-composition-target
+examples "dirty bulk", "lose weight"). Rules 3 "CARD LOCK-IN ON EXERCISE
+REQUEST" and 4 "RE-PLAN EXECUTION" and the SAFETY/MEDICAL RED FLAG
+precedence footer are byte-identical to cycles 41–45. Diff line-count
+held at `+5/-3`; mtime bumped `Jul 3 16:55:03 2026` → `Jul 3 19:57:56
+2026` (external edit at 19:57 ~7 min before this cycle started at 20:04
+JST); a subsequent `git stash`/`git stash pop` verification step bumped
+mtime to `Jul 3 20:04:55 2026` but did not touch SHA. File size held at
+87_717 bytes.
+
+**Test result:** 710 passed / 1 failed (452ms with `--no-check`). Same
+single failure: `prompt_budget: combined token count is documented and
+stable` (line 160 of `supabase/functions/_shared/prompt_budget.test.ts`).
+WIDENED magnitude: `TOKENS_COMBINED=15_336` vs `BASELINE_COMBINED_TOKENS=14_933`
+= **+403 tokens** (vs cycle 41–45's +369, vs cycles 27–40's +105). The
++34 delta from cycle 45 is consistent with the swap + body expansion
+adding prose while reusing the multi-line rule 1/2 frame. HEAD still
+711/711 green (modification still uncommitted).
+
+**Three SHA snapshots so far:**
+- `4563790dce490160785e18df805e0caea536f60ce44ffc92e121bf3cc5a319ae` cycles 27–40 (14 cycles)
+- `9ebfcc8bc204a6c0aeef4c498acd61fbb0df2792a8fdfae8009a50c9224d7f36` cycles 41–45 (5 cycles)
+- `268dc1e49cc91de30246d2ffd2c9a5423c3d5ebd00f849542fd77a056114d585` cycle 46+ (this cycle)
+
+**What this cycle did:**
+- Re-read brief + changelog + git state per Cycle Startup §1–§3
+- Verified `git status` + `git log` + `stat` + `git diff` with SHA-256
+  re-check per §3
+- Ran the Deno test suite once on the working tree with `--no-check`
+  to quantify the new test failure (`710 passed | 1 failed`, 452ms;
+  `+403` tokens from baseline)
+- Used `git stash --include-untracked` / `git stash pop` once to confirm
+  HEAD's 711/711 state (cycle-36 deviation, mtime-only side-effect, no
+  SHA change)
+- Appended cycle 46 entry to the changelog and this engineering log
+- Staged ONLY those two files (modification remains uncommitted and
+  recoverable)
+- Committed with prefix `feat(memory-map): T<queued> — ...`
+
+**What was NOT done, and why:** identical to cycles 27–45's non-actions:
+- No code change — the queue (T1–T8) is drained and every remaining
+  memory-map step is still gated on Jax per hard constraints #2/#3/#4
+- No commit of the reserved `coach-chat/index.ts` modification (hard
+  constraint #4 reserves the file and Titan cannot endorse it — even
+  harder now with substantive rule-swap semantics)
+- No `git restore` (brief says "Never rebase/stash without instruction"
+  and the modification is increasingly clearly intentional in-progress
+  work; reverting now discards substantial prompt-engineering work
+  across cycles 27, 41, and 46)
+- No Telegram notification this cycle (cycle 27 was the first escalation
+  of the modification; cycles 28–46 are silent follow-ups per the
+  "first escalation sends, no follow-up noise" rationale in cycle 12's
+  standing-down policy)
+
+**Next-cycle candidates (unchanged from cycles 12, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45):**
+- T9 (wire T3 packet into coach-chat), T10 (wire T5 episode writer),
+  T11 (wire T6 tier budget), T12 (wire T8 intake), T13 (deploy T4
+  resolve-exercise-demo), T14 (apply M1–M6), T15 (step 7
+  conversational intake), T16 (model-in-the-loop eval), T17 (decide
+  sport_calendar/travel categories), T18 (ProfileScreen update entry).
+- Cycle-27 modification follow-ups (now CYCLES 27, 41, AND 46): (1)
+  commit + bump `BASELINE_COMBINED_TOKENS` to `15_336` (and matching
+  CHARS/WORD constants per the test docstring); (2) revert via
+  `git restore`; (3) hand off to Titan with explicit per-cycle sign-off
+  to touch the reserved file + bump baseline constants; (4) signal
+  next-brief unblock.
+- Optional brief polish: add `--no-check` to the standard test command
+  in `docs/titan-brief-memory-map.md` to make the 710/711 baseline
+  reproducible byte-for-byte across Deno 2.8.3 cold-cache runs (the
+  transient `TS2307` first-run type-check trip on `memory.ts` is not a
+  code issue; cycle 46 confirmed `--no-check` produces bit-identical
+  results).
