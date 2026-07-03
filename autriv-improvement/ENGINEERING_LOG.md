@@ -3,6 +3,123 @@
 Newest first. Per-cycle log of Titan's memory-map implementation work. Each entry
 covers: what was done, decisions made, trade-offs, and what to pick up next cycle.
 
+## 2026-07-03 — Cycle 34 — feat/memory-map branch
+
+**Branch:** `feat/memory-map` (unchanged — no code diff this cycle, the modification
+to `supabase/functions/coach-chat/index.ts` is uncommitted in the working tree and
+stays that way pending Jax sign-off)
+**Tickets done:** none — queue is still drained; no new brief / sign-off /
+stand-down arrived
+**Tickets skipped:** all eight (T1–T8 done in cycles 1–8; brief has no new
+tickets; cycles 9–33 were all idle documentation cycles per cycle 12 policy)
+**Test suite:** **710 passed / 1 failed** (was 711/711 in cycle 26; 710/711
+in cycles 27–33). Same single failure (`prompt_budget: combined token count
+is documented and stable` at `supabase/functions/_shared/prompt_budget.test.ts:160:6`).
+Root cause is the still-uncommitted modification to the reserved
+`coach-chat/index.ts` file — `BASELINE_COMBINED_TOKENS=14_933` no longer
+matches `TOKENS_COMBINED=15_038` (diff=+105 tokens, exactly the size of the
+COACHING_RULES text growth). Tree at HEAD is still 711/711 green.
+
+---
+
+### Cycle 34 verification
+
+- `git status` — same as cycles 27–33 (1 modified tracked file +
+  same untracked files)
+- `git log --oneline -5` — ends at cycle-33 commit `9c72dac`
+- `stat -f "%Sm"` on the modified file — `Jul 3 12:40:09 2026` (same
+  as cycle 33; no further mtime bump this cycle)
+- `git diff --stat` — `1 file changed, 2 insertions(+), 1 deletion(-)`
+  (same as cycles 27–33)
+- `git diff | sha256sum` — `4563790dce490160785e18df805e0caea536f60ce44ffc92e121bf3cc5a319ae`
+  (same as cycles 32–33; first SHA-256 hash capture was cycle 32)
+- `deno test --no-config --allow-read ...` — 710 passed / 1 failed
+  (493ms), same single failure on the uncommitted COACHING_RULES
+  addition
+
+### Cycle 34 observation — no new data point
+
+Cycle 33's content-preserving mtime bump (`Jul 3 09:59:17` →
+`Jul 3 12:40:09`) did not recur this cycle — the mtime is unchanged
+at `Jul 3 12:40:09 2026`. The diff SHA-256 also unchanged. State is
+byte-identical to cycle 33. The cold-cache transient type-check
+first-run flakiness on `intake.test.ts:57:56` was again observed
+(Deno 2.8.3 module-resolution init issue), with a second invocation
+returning 710/711 cleanly. Same pattern as cycle 32; same conclusion:
+not a real code change. Flagged for the record but not actioned.
+
+**Why this is documented but not actioned:** same reasoning as
+cycles 27–33. The 710/711 baseline is the established runtime
+result; transient type-check first-run flakiness doesn't change the
+tree state. Adding `--no-check` to the standard test command in the
+brief would make the baseline reproducible byte-for-byte across cold-
+cache runs, but that's a brief change, not a Titan-actionable code
+change.
+
+**Verification this cycle:**
+- `git status` — same as cycles 27–33 (1 modified tracked file +
+  same untracked files)
+- `git log --oneline -5` — ends at cycle-33 commit `9c72dac`
+- `stat -f "%Sm"` on the modified file — `Jul 3 12:40:09 2026`
+  (unchanged from cycle 33; no further mtime bump)
+- `git diff --stat` — `1 file changed, 2 insertions(+), 1 deletion(-)`
+  (same as cycles 27–33)
+- `git diff | sha256sum` — `4563790dce490160785e18df805e0caea536f60ce44ffc92e121bf3cc5a319ae`
+  (same as cycles 32–33; content byte-identical to cycle 27's first-
+  time capture)
+- `deno test --no-config --allow-read ...` — 710 passed / 1 failed
+  (493ms), consistent across cold-cache and warm-cache runs after the
+  transient first-run type-check trip
+
+**What this cycle DID:**
+- Re-read the brief and changelog per Cycle Startup §1–§2
+- Verified `git status` + `git log` + `stat` + `git diff` with SHA-256
+  re-check per §3 (SHA re-check is now a 3-cycle pattern: cycle 32
+  captured it, cycles 33–34 re-confirm)
+- Ran the full Deno test suite to confirm the 710/711 state is
+  unchanged from cycles 27–33
+- Documented the unchanged state in the changelog and this engineering
+  log
+- Appended cycle 34 entry to the changelog and this engineering log
+- Staged ONLY those two files (so the reserved-file modification
+  stays uncommitted and recoverable)
+- Committed with prefix `feat(memory-map): T<queued> — ...`
+
+**What was NOT done, and why:** identical to cycles 27, 28, 29, 30,
+31, 32, and 33's non-actions:
+- No code change — the queue (T1–T8) is drained and every remaining
+  memory-map step is still gated on Jax per hard constraints #2/#3/#4
+- No commit of the reserved `coach-chat/index.ts` modification (hard
+  constraint #4 reserves the file and Titan cannot endorse it)
+- No `git restore` of the uncommitted modification (brief says "Never
+  rebase/stash without instruction" and the modification could be in-
+  progress work from Jax)
+- No Telegram notification this cycle (cycle 27 was the first escalation
+  of the modification; cycles 28, 29, 30, 31, 32, 33, and 34 are
+  silent follow-ups per the "first escalation sends, no follow-up
+  noise" rationale in cycle 12's standing-down policy)
+- No change to `prompt_budget.test.ts` BASELINE constants (that would
+  silently endorse the uncommitted reserved-file change)
+
+**Next-cycle candidates (unchanged from cycles 12, 27, 28, 29, 30,
+31, 32, 33):**
+- T9 (wire T3 packet into coach-chat), T10 (wire T5 episode writer),
+  T11 (wire T6 tier budget), T12 (wire T8 intake), T13 (deploy T4
+  resolve-exercise-demo), T14 (apply M1–M6), T15 (step 7
+  conversational intake), T16 (model-in-the-loop eval), T17 (decide
+  sport_calendar/travel categories), T18 (ProfileScreen update entry).
+- Cycle-27 modification follow-ups: (1) commit + bump
+  `BASELINE_COMBINED_TOKENS` to 15_038; (2) revert via `git restore`;
+  (3) hand off to Titan with explicit per-cycle sign-off; (4) signal
+  next-brief unblock.
+- Optional brief polish: add `--no-check` to the standard test command
+  in `docs/titan-brief-memory-map.md` to make the 710/711 baseline
+  reproducible byte-for-byte across Deno 2.8.3 cold-cache runs (the
+  transient `TS2307` first-run type-check trip on `memory.ts` is not a
+  code issue).
+
+---
+
 ## 2026-07-03 — Cycle 33 — feat/memory-map branch
 
 **Branch:** `feat/memory-map` (unchanged — no code diff this cycle, the modification
