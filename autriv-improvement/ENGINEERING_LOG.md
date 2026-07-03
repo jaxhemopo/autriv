@@ -1850,3 +1850,58 @@ non-actions:
   `BASELINE_COMBINED_TOKENS` to 15_038; (2) revert via `git restore`;
   (3) hand off to Titan with explicit per-cycle sign-off; (4) signal
   next-brief unblock.
+
+---
+
+## Cycle 31 — 2026-07-03 (Friday, 12:09 JST)
+
+**State:** identical to cycles 27, 28, 29, and 30. No new work, no new
+brief, no follow-up from Jax on the cycle-27 escalation's 4-option
+decision. Branch stays on `feat/memory-map`. Working tree: 1 modified
+tracked file (reserved `coach-chat/index.ts` with uncommitted
+COACHING_RULES addition, mtime `Jul 3 09:59:17 2026`) + same untracked
+files as cycles 1–30.
+
+**Cycle protocol:**
+- Re-read `docs/titan-brief-memory-map.md` (queue T1–T8 still drained
+  since cycle 9; no new tickets)
+- Re-read `docs/agent-changelog.md` (cycles 27, 28, 29, 30 confirmed
+  identical situation, no follow-up from Jax on the 4-option decision)
+- `git status` confirmed: 1 modified tracked file (reserved
+  `coach-chat/index.ts`) + same untracked files as cycles 1–30
+- `git log --oneline -5` ends at `c0dadd9` (cycle 30 commit)
+- `stat -f "%Sm"` on `coach-chat/index.ts` confirms mtime `Jul 3 09:59:17
+  2026` — unchanged from cycles 27/28/29/30
+- `git diff` on the reserved file confirms the +2/-1 hunk is byte-
+  identical to cycles 27/28/29/30
+- Ran the full Deno test suite — 710/711, 486ms — to re-confirm the state
+- Appended this entry to the engineering log
+- Appended a cycle 31 entry to `docs/agent-changelog.md`
+- Staged ONLY those two files (so the reserved-file modification stays
+  uncommitted and recoverable)
+- Committed with prefix `feat(memory-map): T<queued> — ...`
+
+**What was NOT done, and why:** identical to cycles 27, 28, 29, and 30's
+non-actions:
+- No code change — the queue (T1–T8) is drained and every remaining
+  memory-map step is still gated on Jax per hard constraints #2/#3/#4
+- No commit of the reserved `coach-chat/index.ts` modification (hard
+  constraint #4 reserves the file and Titan cannot endorse it)
+- No `git restore` of the uncommitted modification (brief says "Never
+  rebase/stash without instruction" and the modification could be in-
+  progress work from Jax)
+- No Telegram notification this cycle (cycle 27 was the first escalation
+  of the modification; cycles 28, 29, 30, and 31 are silent follow-ups per
+  the "first escalation sends, no follow-up noise" rationale in cycle 12's
+  standing-down policy)
+
+**Next-cycle candidates (unchanged from cycles 12, 27, 28, 29, 30):**
+- T9 (wire T3 packet into coach-chat), T10 (wire T5 episode writer),
+  T11 (wire T6 tier budget), T12 (wire T8 intake), T13 (deploy T4
+  resolve-exercise-demo), T14 (apply M1–M6), T15 (step 7
+  conversational intake), T16 (model-in-the-loop eval), T17 (decide
+  sport_calendar/travel categories), T18 (ProfileScreen update entry).
+- Cycle-27 modification follow-ups: (1) commit + bump
+  `BASELINE_COMBINED_TOKENS` to 15_038; (2) revert via `git restore`;
+  (3) hand off to Titan with explicit per-cycle sign-off; (4) signal
+  next-brief unblock.
