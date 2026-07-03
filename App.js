@@ -31,6 +31,7 @@ import DescribeWithAIScreen from './screens/DescribeWithAIScreen';
 import AnalyzePhotoScreen from './screens/AnalyzePhotoScreen';
 import FavoritesAndRecentScreen from './screens/FavoritesAndRecentScreen';
 import ConditioningWorkoutScreen from './screens/ConditioningWorkoutScreen';
+import MemoriesScreen from './screens/MemoriesScreen';
 import LiabilityWaiverScreen from './components/Auth/LiabilityWaiverScreen';
 import PrivacyPolicyScreen from './components/Auth/PrivacyPolicyScreen';
 
@@ -405,6 +406,11 @@ function AppContent() {
               <RootStack.Screen
                 name="DescribeWithAI"
                 component={DescribeWithAIScreen}
+                options={{ headerShown: false }}
+              />
+              <RootStack.Screen
+                name="Memories"
+                component={MemoriesScreen}
                 options={{ headerShown: false }}
               />
             </RootStack.Navigator>
