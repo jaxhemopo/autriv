@@ -105,6 +105,97 @@ changelog and this engineering log; staged and committed.
 on Jax per hard constraints #2/#3/#4.
 
 ---
+### Cycle 40 — 2026-07-03 16:27 JST | feat/memory-map | cron cycle 25
+
+**State:** byte-identical to cycles 27–39. Reserved `coach-chat/index.ts`
+SHA-256 `4563790d...`, mtime `Jul 3 14:40:17 2026` (unchanged from
+cycles 36–40). Working tree: 710/1 (1 known failure from uncommitted
+COACHING_RULES addition: `TOKENS_COMBINED=15_038` vs `BASELINE_COMBINED_TOKENS=14_933`,
+diff=+105). At HEAD: 711/0. No code change. No commit of reserved file.
+No Telegram notification (cycle 27 was first escalation; cycles 28–40
+silent per cycle-12 standing-down policy).
+
+**What was done:** re-read brief + changelog; verified git status + SHA-256;
+ran working-tree tests (710/1, 474ms, single run, no stash, per cycle-36
+adjustment); wrote cycle-40 entries to both changelog and this engineering
+log; staged ONLY those two files; committed.
+
+**Cycle-36 adjustment — fifth clean cycle in a row:** cycles 36, 37, 38,
+39, and 40 all followed cycle 36's "no stash, run tests directly against
+working tree" recommendation. All five cycles held the mtime at
+`Jul 3 14:40:17 2026` (the cycle-36 bump is fully behind us). The
+verification-side-effect that bumped the mtime once at cycle 36 has not
+recurred; going forward the mtime will only drift on a real content edit.
+
+**Cron-note staleness — sixteenth flag:** the scheduled runtime note still
+says "T1–T6 are DONE. Next ticket is T7." Stale since cycles 7+8 completed
+T7+T8. Same recommendation as cycles 9–39: regenerate from
+`git log --oneline feat/memory-map | head -10`. Not actioned this cycle.
+
+**Skipped:** nothing — queue T1–T8 is drained; remaining steps gated
+on Jax per hard constraints #2/#3/#4.
+
+---
+
+### Cycle 41 — 2026-07-03 17:02 JST | feat/memory-map | cron cycle 26
+
+**State:** FIRST content edit to the uncommitted reserved `coach-chat/index.ts`
+modification since cycle 27's initial capture. Working tree: 710/1 (1 known
+failure, widened). Diff stat: **`+5/-3`** (was `+2/-1`); diff content SHA-256
+**CHANGED `4563790d...` → `9ebfcc8b...`** (first SHA change since cycle 32
+introduced SHA capture, 10 cycles ago). Mtime: `Jul 3 16:55:03 2026`
+(external edit at 16:55; this cycle ran at 17:02, ~7 min after the edit).
+At HEAD: 711/0 (modification still uncommitted, HEAD hasn't absorbed it).
+
+**What changed since cycle 40:** the in-progress COACHING_RULES addition grew
+by +3/-2 lines on top of the cycles-27–40 baseline. Three additions:
+(a) **new rule 4 "RE-PLAN EXECUTION"** — single-shot rewrite-only behavior
+when the safety backstop blocks a tool; no repeat of prior successful actions;
+(b) **rule 1 preamble extended** to "(highest-priority logging rule — do not
+collapse into other actions):"; (c) **closing line extended** from "Skipping
+them ... is a failure mode." to "...SAFETY/MEDICAL RED FLAG reply text still
+takes precedence — these rules only ensure longitudinal data capture
+co-occurs with the coach's reply." This is a substantive prompt-engineering
+change spanning 4 product rules + annotated preamble + precedence footer,
+not a typo or 1-line tweak.
+
+**Test result:** `deno test --no-config --allow-read supabase/functions/_shared/*.test.ts`
+→ **710 passed / 1 failed** (482ms). Single failure is the same prompt_budget
+test at `prompt_budget.test.ts:160:6`, now widened: `TOKENS_COMBINED=15_302`
+vs `BASELINE_COMBINED_TOKENS=14_933`, **diff=+369 tokens** (was +105 in
+cycles 27–40; +105→+369 is +264 additional tokens from the new rule 4 +
+preamble extension + closing extension). Still fits the 10% headroom budget
+(`15_302` < `16_500`), so no `MAX_PROMPT_TOKENS` bump is needed.
+
+**What was done:** re-read brief + changelog; verified git status + SHA-256
+(and DISCOVERED the content edit); ran working-tree tests directly (no
+stash, per cycle-36 adjustment — 482ms single clean run, no transient
+type-check trip this cycle); wrote cycle-41 entries to both changelog and
+this engineering log; staged ONLY those two files; committed.
+
+**Cycle-41 Telegram policy:** cycle 12's standing-down policy says "first
+escalation sends, no follow-up noise". Cycle 27 was the first and only
+Telegram for the pending 4-option decision. The cycle-41 content edit is
+a NEW data point but does NOT change the 4-option state — it's the same
+kind of "pending decision + larger modification". A new Telegram would be
+noise on a pending question, not a new escalation. If Jax wants the policy
+tightened to "send on every content edit", cycle 42+ can adopt that.
+
+**Cron-note staleness — seventeenth flag:** scheduled runtime note still
+says "T1–T6 are DONE. Next ticket is T7." Stale since cycles 7+8 completed
+T7+T8. Same recommendation as cycles 9–40: regenerate from
+`git log --oneline feat/memory-map | head -10`. Not actioned this cycle.
+
+**SHA-capture discipline paying off (cycle-32 retro-credit):** without the
+cycle-32 SHA capture introduced in the wake of the cycle-31 mtime drift,
+cycle 41 couldn't classify this change as content-vs-mtime. The capture
+is load-bearing for the changelog going forward; please keep it.
+
+**Skipped:** nothing — queue T1–T8 is drained; remaining steps gated
+on Jax per hard constraints #2/#3/#4. The +5/-3 modification is a real
+product change and needs a 4-option decision (not a Titan workaround).
+
+---
 
 ## 2026-07-03 — Cycle 37 — feat/memory-map branch
 
