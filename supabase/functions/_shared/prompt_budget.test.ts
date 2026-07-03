@@ -120,16 +120,18 @@ const TOKENS_WORD_PROMPT   = approxTokensWordBased(PROMPT);
 const TOKENS_WORD_COMBINED = approxTokensWordBased(COMBINED);
 
 // Budget: 10% headroom on the chars/4 combined estimate.
-// 59,729 chars / 4 = 14,933 tokens baseline → 16,427 with 10% headroom.
-// Rounded to 16,500 for a clean, slightly-conservative round number.
-const MAX_PROMPT_TOKENS = 16_500;
+// 62,980 chars / 4 = 15,745 tokens baseline → 17,320 with 10% headroom.
+// Rounded to 17,300 for a clean round number.
+const MAX_PROMPT_TOKENS = 17_300;
 
-// Historical baselines (cycle 37, commit XXXXXX) — documented for future reference.
-// These values are the B-020 cycle-37 measurement; future cycles should update
-// these constants and the log entry when re-baselining after a consolidation pass.
-const BASELINE_COMBINED_CHARS  = 59_729;   // PROMPT (58,752) + RULES (976) + newline (1)
-const BASELINE_COMBINED_TOKENS = 14_933;   // chars/4 at cycle 37
-const BASELINE_WORD_TOKENS     = 12_005;   // words*1.3 at cycle 37
+// Historical baselines — documented for future reference. Re-baselined
+// 2026-07-03 for the cycle-27–51 COACHING_RULES expansion (rules 1–5:
+// readiness scope widening, goal-logging phrasings, card lock-in on rejected
+// swaps, no-duplicate-actions, re-plan-only-corrected-call). Previous
+// baseline (B-020, cycle 37): chars 59,729 / tokens 14,933 / word 12,005.
+const BASELINE_COMBINED_CHARS  = 62_980;   // PROMPT (58,752) + RULES (4,227) + newline (1)
+const BASELINE_COMBINED_TOKENS = 15_745;   // chars/4 at 2026-07-03 re-baseline
+const BASELINE_WORD_TOKENS     = 12_634;   // words*1.3 at 2026-07-03 re-baseline
 
 // -----------------------------------------------------------------------------
 // Tests
