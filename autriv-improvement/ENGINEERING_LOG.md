@@ -1603,3 +1603,80 @@ log; committed; done.
 - `autriv-improvement/ENGINEERING_LOG.md` — appended cycle 24 entry (this block)
 
 ---
+
+## Cycle 28 — 2026-07-03 (Friday, Asia/Tokyo)
+
+**Branch:** `feat/memory-map` | **Commit:** (this cycle, pending commit)
+**Cycle 27 baseline:** 711/711 at HEAD → 710/711 in working tree after
+uncommitted out-of-band edit to `supabase/functions/coach-chat/index.ts`
+(reserved file, hard constraint #4). Cycle 27 escalated with 4 options
+for Jax to decide: (1) commit + bump `BASELINE_COMBINED_TOKENS`, (2)
+revert, (3) hand off with per-cycle sign-off, (4) signal next-brief-
+cycle unblock.
+
+**Queue state (unchanged from cycles 12–27):** T1–T8 exhausted
+(verified by re-reading `docs/titan-brief-memory-map.md` end-to-end).
+No new tickets, no new migrations applied, no response from Jax on the
+cycle-27 modification escalation. This is the **first idle cycle AFTER
+the cycle-27 escalation**; per cycle 12's standing-down policy and
+per the "first escalation sends, no follow-up noise" rationale: no
+Telegram notification this cycle.
+
+**Test result this cycle:** **710 passed / 1 failed** (455ms) with
+`deno test --no-config --allow-read supabase/functions/_shared/*.test.ts`.
+The same `prompt_budget: combined token count is documented and stable`
+failure (1 line, on the uncommitted COACHING_RULES addition) — the
+green/red split is unchanged from cycle 27. At HEAD the tree is still
+711/711 green (cycle-26's last-recorded state is the HEAD truth).
+
+**Git state this cycle:**
+- `git status` shows: 1 modified tracked file
+  (`supabase/functions/coach-chat/index.ts`, the same +3/-1 hunk as
+  cycle 27 — no further modification since cycle 27's check), and the
+  same untracked files as cycles 1–27 (`docs/coach-memory-map-design.md`,
+  `docs/coach-prompt-additions.md`, `docs/titan-brief-memory-map.md`,
+  `supabase/draft_migrations/`, `supabase/functions/_shared/{demo_match,
+  memory}.ts`, the 5 M-series migrations).
+- `git log --oneline -5` ends at the cycle-27 commit `58c74fc`.
+- Branch is `feat/memory-map`, 18 commits ahead of
+  `feat/coach-deepseek-primary`.
+
+**What this cycle DID NOT do, and why:**
+- No code change — the queue (T1–T8) is drained; every remaining
+  memory-map step is still gated on Jax per hard constraints #2 / #3 /
+  #4 (no migrations, no deploys, no reserved-file edits).
+- No commit of the `coach-chat/index.ts` modification (reserved file;
+  Titan cannot endorse it without explicit per-cycle sign-off per hard
+  constraint #4).
+- No `git restore` of the uncommitted modification (brief says "Never
+  rebase/stash without instruction"; the modification could be
+  in-progress work from Jax).
+- No Telegram notification (cycle 27 was the first escalation of the
+  modification; another Telegram with no new data point would be
+  redundant noise per cycle 12's standing-down policy).
+
+**What this cycle DID:** re-read the brief + changelog per Cycle Startup
+§1–§2; verified `git status` + `git log` per §3; ran the full Deno
+test suite to re-confirm the 710/711 state is unchanged from cycle 27;
+appended this entry to the engineering log; appended a cycle 28 entry
+to `docs/agent-changelog.md`; staged ONLY those two files (the
+modification remains uncommitted and recoverable); committed.
+
+**Files committed this cycle (one commit):**
+- `docs/agent-changelog.md` — appended minimal cycle 28 entry
+- `autriv-improvement/ENGINEERING_LOG.md` — appended cycle 28 entry (this block)
+
+**Risks found:** none — pure documentation-only cycle. Working tree
+behaviour is identical to cycle 27's; no test, lint, or schema state
+changed in either direction.
+
+**Next-cycle candidates (unchanged from cycles 12, 27):**
+- T9 (wire T3 packet into coach-chat), T10 (wire T5 episode writer),
+  T11 (wire T6 tier budget), T12 (wire T8 intake), T13 (deploy T4
+  resolve-exercise-demo), T14 (apply M1–M6), T15 (step 7
+  conversational intake), T16 (model-in-the-loop eval), T17 (decide
+  sport_calendar/travel categories), T18 (ProfileScreen update entry).
+- Cycle-27 modification follow-ups: (1) commit + bump
+  `BASELINE_COMBINED_TOKENS` to 15_038; (2) revert via `git restore`;
+  (3) hand off to Titan with explicit per-cycle sign-off; (4) signal
+  next-brief unblock.

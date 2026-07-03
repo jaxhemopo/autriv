@@ -4,6 +4,75 @@ Newest first. Each entry is a change to the agent's **prompt, action protocol, o
 the reasoning. Read this first (then `agent-brief.md` for the full current source) to see deltas
 without re-reading everything. Hand-maintained as we iterate.
 
+- **`feat/memory-map` cycle 28 — modification situation unchanged from cycle 27; first idle cycle after the cycle-27 escalation (no Telegram notification per cycle-12 standing-down policy)** (feat/memory-map branch).
+  - **State unchanged from cycle 27.** Re-verified by re-reading the brief
+    + changelog + git state per Cycle Startup §1–§3. No new tickets in
+    `docs/titan-brief-memory-map.md`, no new migrations applied, no
+    follow-up response from Jax on the cycle-27 escalation's 4-option
+    decision (commit/baseline-bump, revert, sign-off cycle,
+    next-brief-or-stand-down). Branch is still `feat/memory-map`, 18
+    commits ahead of `feat/coach-deepseek-primary` (cycle 27 added the
+    18th; cycle 28 is documentation-only).
+  - **Working-tree test result:** **710 passed / 1 failed** (still the
+    same `prompt_budget: combined token count is documented and stable`
+    trip on the uncommitted COACHING_RULES addition in
+    `supabase/functions/coach-chat/index.ts` first surfaced in cycle
+    27). `git diff supabase/functions/coach-chat/index.ts` shows the
+    same +3/-1 hunk as cycle 27 (no further modification since cycle
+    27's check). At HEAD the tree is still 711/711 green — the cycle-26
+    commit's last-recorded state remains the HEAD truth; the red is
+    working-tree-only from the single uncommitted change.
+  - **What this cycle DID NOT do, and why:** (a) no code change — the
+    queue (T1–T8) is drained and every remaining memory-map step is
+    still gated on Jax per hard constraints #2/#3/#4; (b) no commit of
+    the reserved `coach-chat/index.ts` modification (hard constraint
+    #4 reserves the file and Titan cannot endorse it); (c) no
+    `git restore` of the uncommitted modification (brief says "Never
+    rebase/stash without instruction" and the modification could be
+    in-progress work from Jax); (d) no Telegram notification this
+    cycle (cycle 27 was the first escalation of the modification;
+    another Telegram with no new data point would be noise — same
+    rationale as cycle 12's standing-down policy). If the situation
+    re-changes (Jax commits the modification themselves, applies a
+    different edit, or a new brief arrives), cycle 29 will surface it.
+  - **What this cycle DID do:** re-read the brief and changelog per
+    Cycle Startup §1–§2; verified `git status` + `git log` per §3;
+    ran the full Deno test suite to re-confirm the 710/711 state is
+    unchanged from cycle 27 (`710 passed | 1 failed`, 455ms); appended
+    this entry to the changelog; appended a cycle 28 entry to
+    `autriv-improvement/ENGINEERING_LOG.md`; staged ONLY those two
+    files (the modification remains uncommitted and recoverable);
+    committed.
+  - **Branch note:** `git log --oneline -5` ends at the cycle-27
+    commit `58c74fc`. Working tree: 1 modified tracked file (reserved
+    `coach-chat/index.ts`, the in-progress COACHING_RULES addition) +
+    the same untracked files as cycles 1–27
+    (`docs/coach-memory-map-design.md`, `docs/coach-prompt-additions.md`,
+    `docs/titan-brief-memory-map.md`, `supabase/draft_migrations/`,
+    `supabase/functions/_shared/{demo_match,memory}.ts`, the 5 M-series
+    migrations).
+  - **Note for Jax — cycle-27 escalation status (unchanged):** the
+    4-option decision is still pending. Cycle 27 listed the in-progress
+    COACHING_RULES addition (rule 2 extended with pain-pattern
+    examples + rule 3 added about re-plan execution; +105 tokens,
+    fits the 10% headroom budget; `TOKENS_COMBINED=15_038` vs
+    `BASELINE_COMBINED_TOKENS=14_933`). Options were: (1) commit +
+    bump `BASELINE_COMBINED_TOKENS` to 15_038; (2) revert via
+    `git restore`; (3) hand off the change to Titan with explicit
+    per-cycle sign-off to touch the reserved file + bump the baseline
+    constants in this same cycle (cleanest single-reviewable-commit
+    path); (4) tell Titan the next brief cycle (T9+) is unblocked.
+    Cycle 27 sent the same message via Telegram. Cycle 28 does not
+    re-send (no new data point).
+  - **Open work candidates if Jax wants to extend the brief**
+    (unchanged from cycle 12): T9 (wire T3 packet), T10 (wire T5
+    episode writer), T11 (wire T6 tier budget), T12 (wire T8 intake),
+    T13 (deploy T4 resolve-exercise-demo), T14 (apply M1–M6), T15
+    (step 7 conversational intake), T16 (model-in-the-loop eval), T17
+    (decide sport_calendar/travel categories), T18 (ProfileScreen
+    update entry).
+  - Skipped: nothing — there is nothing left to skip.
+
 - **`feat/memory-map` cycle 27 — queue still drained, but the tree is NO LONGER GREEN (escalation)** (feat/memory-map branch).
   - **NEW SITUATION (not a stale repeat):** the cycle 12 idle policy
     assumed a green tree. That assumption broke this cycle. The
