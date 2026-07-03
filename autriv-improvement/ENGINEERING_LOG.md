@@ -1465,6 +1465,33 @@ policy ("cycle 13 will be a single 'queue still drained, no action taken'
 commit (no escalation re-statement, no Telegram notification) and Titan
 will remain idle").
 
+Cycle 26 is that idle cycle. No escalation re-stated, no Telegram notification.
+Branch stays green (711/711). Titan remains idle pending new instructions
+from Jax.
+
+**Observation (not action):** same untracked-file situation as cycles 13–25 —
+the M-series migration files, the two strong-model-owned `_shared/` modules,
+and the three new docs are still present but not in git's object store. Out of
+scope for an idle cycle; not added to any commit.
+
+**What this cycle DID:** re-read the brief, changelog, and ran the full Deno
+test suite (`deno test --no-config --allow-read supabase/functions/_shared/*.test.ts`
+— **711 passed / 0 failed**, 475ms); appended this entry to the changelog and
+engineering log; committed; done.
+
+**Files committed this cycle (one commit):**
+- `docs/agent-changelog.md` — appended minimal cycle 26 entry (~2 lines)
+- `autriv-improvement/ENGINEERING_LOG.md` — appended cycle 26 entry (this block)
+
+---
+
+**Queue state:** T1–T8 exhausted (verified by re-reading the brief and the
+end of the changelog). No new tickets, no new migrations applied, no
+sign-off / stand-down arrived. This is an idle cycle per the cycle 12
+policy ("cycle 13 will be a single 'queue still drained, no action taken'
+commit (no escalation re-statement, no Telegram notification) and Titan
+will remain idle").
+
 Cycle 24 is that idle cycle. No escalation re-stated, no Telegram notification.
 Branch stays green (711/711). Titan remains idle pending new instructions
 from Jax.
