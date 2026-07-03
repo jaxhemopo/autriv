@@ -1,0 +1,2 @@
+-- All four drafts were reviewed, applied to prod (2026-07-02), and moved into
+-- supabase/migrations/ with matching names. This directory is kept for future drafts.
