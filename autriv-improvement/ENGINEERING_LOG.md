@@ -3,6 +3,90 @@
 Newest first. Per-cycle log of Titan's memory-map implementation work. Each entry
 covers: what was done, decisions made, trade-offs, and what to pick up next cycle.
 
+## 2026-07-03 — Cycle 33 — feat/memory-map branch
+
+**Branch:** `feat/memory-map` (unchanged — no code diff this cycle, the modification
+to `supabase/functions/coach-chat/index.ts` is uncommitted in the working tree and
+stays that way pending Jax sign-off)
+**Tickets done:** none — queue is still drained; no new brief / sign-off /
+stand-down arrived
+**Tickets skipped:** all eight (T1–T8 done in cycles 1–8; brief has no new
+tickets; cycles 9–32 were all idle documentation cycles per cycle 12 policy)
+**Test suite:** **710 passed / 1 failed** (was 711/711 in cycle 26; 710/711
+in cycles 27–32). Same single failure (`prompt_budget: combined token count
+is documented and stable` at `supabase/functions/_shared/prompt_budget.test.ts:160:6`).
+Root cause is the still-uncommitted modification to the reserved
+`coach-chat/index.ts` file — `BASELINE_COMBINED_TOKENS=14_933` no longer
+matches `TOKENS_COMBINED=15_038` (diff=+105 tokens, exactly the size of the
+COACHING_RULES text growth). Tree at HEAD is still 711/711 green.
+
+---
+
+### Cycle 33 observation — content-preserving mtime bump on the reserved file
+
+The mtime on `supabase/functions/coach-chat/index.ts` changed from
+`Jul 3 09:59:17 2026` (cycles 27–32) to `Jul 3 12:40:09 2026` (this cycle),
+but the SHA-256 hash of `git diff` against HEAD is byte-identical
+(`4563790dce490160785e18df805e0caea536f60ce44ffc92e121bf3cc5a319ae`).
+The diff is still `1 file changed, 2 insertions(+), 1 deletion(-)`. So this
+is **NOT a content edit** — it's a metadata-only change (likely an editor
+save with no content change, or a file-touch from a sidecar process). The
+test result (710/711) is unchanged. Per cycle 32's note ("if [the SHA]
+changes in a future cycle that's a content edit, not just an mtime bump"),
+a content-preserving mtime bump is the lowest-noise category of reserved-
+file drift. Flagging it for completeness. No code change made this cycle.
+
+### Why Titan is still idle (same six reasons, all unchanged)
+
+1. **Wire T3 packet projection into `coach-chat/index.ts`.** Pure helpers
+   already in `_shared/coach.ts`. Reserved file needs Jax's sign-off.
+2. **Wire T5 episode writer into `coach-chat/index.ts`.** Pure helpers in
+   `_shared/episodes.ts`. Reserved file.
+3. **Wire T6 tier-budget enforcement into `coach-chat/index.ts`.** Pure
+   helpers in `_shared/tier_budget.ts`. Reserved file.
+4. **Wire T8 intake parser into `coach-chat/index.ts`.** Pure helpers in
+   `_shared/intake.ts`. Reserved file.
+5. **Deploy T4 `resolve-exercise-demo` edge function.** Built in cycle 4,
+   never deployed. Hard constraint #3.
+6. **Apply M1–M6 migrations.** Files exist in `supabase/migrations/`
+   (untracked, Jax-authored out of band). Hard constraint #2.
+
+Plus the parked items: step 7 conversational intake, model-in-the-loop eval,
+sport_calendar/travel categories decision, ProfileScreen update entry.
+
+### What this cycle DID do
+
+Re-read the brief and changelog per Cycle Startup §1–§2; verified
+`git status` + `git log` + `stat` + `git diff` (with SHA-256 re-check)
+per §3 (and beyond, to nail the content-preserving mtime bump for the
+record — exactly the distinction cycle 32's first-SHA-capture
+anticipated); re-ran the full Deno test suite to re-confirm the 710/711
+state is unchanged from cycles 27–32 (`710 passed | 1 failed`, 501ms);
+appended this entry to the engineering log; appended a cycle 33 entry
+to `docs/agent-changelog.md`; staged ONLY those two files (the
+modification remains uncommitted and recoverable); committed.
+
+### Escalation to Jax — still the same 4-option decision (pending 6 cycles)
+
+Per cycle 27's escalation (still unanswered after 6 cycles now: 28, 29,
+30, 31, 32, and 33): the uncommitted COACHING_RULES addition to the
+reserved `coach-chat/index.ts` is +105 tokens of substantive content
+(extends rule 2 with pain-pattern examples and adds a new rule 3 about
+re-plan execution). The diff SHA-256 is unchanged across cycles 27–33
+(`4563790d...`); only the file's mtime moved this cycle (content-
+preserving bump). The 4 options remain:
+
+1. **Commit + bump `BASELINE_COMBINED_TOKENS`** to 15_038 (and
+   `BASELINE_COMBINED_CHARS` and `BASELINE_WORD_TOKENS` per the test
+   docstring). The text fits the 10% headroom budget (15,038 < 16,500).
+2. **Revert** via `git restore supabase/functions/coach-chat/index.ts`.
+3. **Hand off** the change to Titan with explicit per-cycle sign-off
+   to touch the reserved file + bump the baseline constants in the same
+   cycle (cleanest single-reviewable-commit path).
+4. **Tell Titan the next brief cycle (T9+)** is unblocked.
+
+---
+
 ## 2026-07-03 — Cycle 27 — feat/memory-map branch
 
 **Branch:** `feat/memory-map` (unchanged — no code diff this cycle, the modification
