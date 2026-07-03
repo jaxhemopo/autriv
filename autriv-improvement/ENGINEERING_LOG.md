@@ -3,6 +3,100 @@
 Newest first. Per-cycle log of Titan's memory-map implementation work. Each entry
 covers: what was done, decisions made, trade-offs, and what to pick up next cycle.
 
+## 2026-07-03 — Cycle 27 — feat/memory-map branch
+
+**Branch:** `feat/memory-map` (unchanged — no code diff this cycle, the modification
+to `supabase/functions/coach-chat/index.ts` is uncommitted in the working tree and
+stays that way pending Jax sign-off)
+**Tickets done:** none — queue is still drained; no new brief / sign-off /
+stand-down arrived
+**Tickets skipped:** all eight (T1–T8 done in cycles 1–8; brief has no new
+tickets; cycles 9–26 were all idle documentation cycles per cycle 12 policy)
+**Test suite:** **710 passed / 1 failed** (was 711/711 in cycle 26). The single
+failure is `prompt_budget: combined token count is documented and stable` at
+`supabase/functions/_shared/prompt_budget.test.ts:160:6`. Root cause is the
+uncommitted modification to the reserved `coach-chat/index.ts` file (see
+"NEW SITUATION" below) — `BASELINE_COMBINED_TOKENS=14_933` no longer matches the
+post-modification `TOKENS_COMBINED=15_038` (diff=+105 tokens, exactly the size
+of the COACHING_RULES text growth). The test docstring explicitly tells the
+caller to bump `BASELINE_*` constants when growing the prompt intentionally.
+
+---
+
+### NEW SITUATION — reserved file was modified out-of-band, tree is no longer green
+
+The cycle 12 idle policy assumed a green tree. That assumption broke this cycle.
+The file `supabase/functions/coach-chat/index.ts` was modified at
+**2026-07-03 09:59:17 JST** — 7 minutes before this cycle's cron firing. The
+file's last commit on the branch was `bf0d154 fix(coach): final-position
+emphasis rules for set_goal + log_readiness (M-033)` at 2026-07-02 13:58 JST.
+Titan did not make the in-between edit.
+
+**The diff** (+3 / -1 lines in `COACHING_RULES`):
+- Rule 2 (READINESS LOGGING) extended: `sleep quality, energy, pain, fatigue,
+  stress, mood, soreness, stiffness, injury flare-up, or acute pain like a
+  "sharp pull" or "coning"` (the additions are `, injury flare-up, or acute
+  pain like a "sharp pull" or "coning"`).
+- Rule 2 also widened: `even when your primary focus is a safety intervention
+  or card adaptation` → `even when your primary focus is a safety
+  intervention, card adaptation, or biomechanics update. Do not replace
+  log_readiness with update_biomechanics; use both if applicable.`
+- New rule 3 added (RE-PLAN EXECUTION): `If a tool was blocked by the safety
+  backstop and you are asked to rewrite it, ONLY output the corrected tool
+  call (e.g., the fixed adapt_card). DO NOT repeat previous successful
+  actions (like log_readiness, set_goal, or update_biomechanics) that were
+  already executed in this turn.`
+
+**Why Titan cannot fix this:**
+- Hard constraint #4 reserves `supabase/functions/coach-chat/index.ts` —
+  Titan cannot commit the modification as part of any cycle.
+- The brief says "Never rebase/stash without instruction" — Titan will not
+  `git restore` the file (could destroy in-progress work from Jax).
+- Updating `BASELINE_COMBINED_TOKENS` in `prompt_budget.test.ts` would
+  silently endorse the uncommitted reserved-file change — that is
+  effectively a wiring decision that should be made by Jax, not Titan.
+- The tree at HEAD remains 711/711 (the modification is uncommitted); the
+  tree in the working directory is 710/711 (the test reads the file
+  directly). This green/red split is new and breaks the cycle 12
+  assumption.
+
+**What this cycle DID:** re-read the brief and changelog per Cycle Startup
+§1–§2; ran `git status` and `git log --oneline -5` per §3; ran the full Deno
+test suite (710/711, 470ms) to confirm the regression's source; appended
+this entry to the changelog and engineering log; staged ONLY those two
+files (so the reserved-file modification stays uncommitted and
+recoverable); committed; sent a Telegram message to Jax explaining the
+new situation.
+
+**Files committed this cycle (one commit):**
+- `docs/agent-changelog.md` — appended cycle 27 entry (newest first, ~110 lines)
+- `autriv-improvement/ENGINEERING_LOG.md` — appended cycle 27 entry (this block)
+
+**Observation (not action):** the uncommitted modification to
+`coach-chat/index.ts` looks substantive and intentional — a new rule 3
+about re-plan execution is a real coaching rule, not a typo. If Jax wants
+this in, the right action is to (a) commit the modification under a
+ticket like M-034, (b) bump `BASELINE_COMBINED_TOKENS` to 15_038 and
+`BASELINE_COMBINED_CHARS` to 60_153 (recheck the precise chars count
+when committing) in the same commit, and (c) add a one-line
+engineering-log entry noting the prompt grew by 105 tokens. The new
+total 15,038 is still under the 16,500 budget (10% headroom), so no
+`MAX_PROMPT_TOKENS` bump is needed. If Jax wants the change reverted,
+`git restore supabase/functions/coach-chat/index.ts` returns the tree
+to 711/711.
+
+**Queue state:** T1–T8 exhausted (verified by re-reading the brief and the
+end of the changelog). No new tickets, no new migrations applied, no
+sign-off / stand-down arrived. The cycle 12 idle policy (single
+"queue still drained, no action taken" commit, no escalation
+re-statement, no Telegram notification) was written under the
+assumption of a green tree; this cycle is the first to surface a
+non-green tree from an out-of-band reserved-file edit, so the policy
+was not followed verbatim. The Telegram message is the escalation
+signal.
+
+---
+
 ## 2026-07-03 — Cycle 21 — feat/memory-map branch
 
 **Branch:** `feat/memory-map` (unchanged — no code diff this cycle, idle cycle

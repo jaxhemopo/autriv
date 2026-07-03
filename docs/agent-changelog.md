@@ -4,6 +4,106 @@ Newest first. Each entry is a change to the agent's **prompt, action protocol, o
 the reasoning. Read this first (then `agent-brief.md` for the full current source) to see deltas
 without re-reading everything. Hand-maintained as we iterate.
 
+- **`feat/memory-map` cycle 27 — queue still drained, but the tree is NO LONGER GREEN (escalation)** (feat/memory-map branch).
+  - **NEW SITUATION (not a stale repeat):** the cycle 12 idle policy
+    assumed a green tree. That assumption broke this cycle. The
+    `coach-chat/index.ts` reserved file was modified out-of-band at
+    **2026-07-03 09:59:17 JST** (7 minutes before this cycle's cron
+    firing at 10:06 JST). Titan did not make the change. The diff adds
+    ~105 tokens worth of new text to `COACHING_RULES` (rule 2 now
+    mentions "injury flare-up, or acute pain like a 'sharp pull' or
+    'coning'" and a new rule 3 about re-plan execution). The full diff
+    is +3/-1 lines in the COACHING_RULES template literal. Nothing
+    else in the working tree changed (same untracked files as cycles
+    1–26: draft_migrations, the two strong-model-owned `_shared/`
+    modules, the three new docs, the five M-series migration files).
+  - **Test result:** **710 passed / 1 failed** (was 711/711 in cycle
+    26). The single failure is `prompt_budget: combined token count is
+    documented and stable` at
+    `supabase/functions/_shared/prompt_budget.test.ts:160:6`.
+    `BASELINE_COMBINED_TOKENS=14_933` no longer matches
+    `TOKENS_COMBINED=15_038` (diff=+105 tokens), which is exactly the
+    size of the COACHING_RULES text growth. The same test is the
+    "growth is intentional" gate that the test docstring says to
+    update when growing the prompt: *"If you are intentionally
+    growing the prompt (e.g. new AWARE section), update
+    MAX_PROMPT_TOKENS and BASELINE_* constants, then update this test
+    and the engineering log."* — see `prompt_budget.test.ts:154-159`.
+  - **Hard-constraint blocker on Titan's side:** the brief's hard
+    constraint #4 reserves `coach-chat/index.ts` ("do not edit:
+    `supabase/functions/coach-chat/index.ts`"). The test failure is
+    a direct consequence of the uncommitted reserved-file edit, not
+    of any change Titan made. Titan can neither (a) commit the
+    reserved-file change (reserved file — needs Jax sign-off), nor
+    (b) `git restore` it (brief says "Never rebase/stash without
+    instruction" and the modification could be in-progress work), nor
+    (c) update `BASELINE_COMBINED_TOKENS` in the test (that would be
+    silently endorsing the in-progress reserved-file change). The
+    tree at HEAD remains green (711/711 — the modification is
+    uncommitted); the tree in the working directory is red (710/711
+    — the test reads the file directly). This is the first cycle
+    where the green/red split is meaningful.
+  - **What this cycle DID NOT do, and why:** no code change this
+    cycle; no commit that includes the reserved-file modification; no
+    `git restore` of the uncommitted change. The previous 13 idle
+    cycles all left a clean working tree; this cycle is the first to
+    surface an out-of-band change to a reserved file mid-cycle.
+  - **What this cycle DID do:** re-read the brief and changelog per
+    Cycle Startup §1–§2; ran `git status` and `git log --oneline -5`
+    per §3; ran the full Deno test suite (710/711, 470ms) to confirm
+    the regression's source; appended this entry to the changelog;
+    appended a cycle 27 entry to
+    `autriv-improvement/ENGINEERING_LOG.md`; staged ONLY those two
+    files (so the reserved-file modification stays uncommitted and
+    recoverable); committed; sent a Telegram message to Jax
+    explaining the new situation (real escalation, not a
+    "queue still drained" repeat per the cycle 12 policy — the tree
+    is no longer green and the cause is a reserved-file edit that
+    needs explicit sign-off).
+  - **Branch note:** `git log --oneline -5` ends at
+    `063f7ed docs: agent-changelog + engineering log for cycle 26
+    (queue still drained, idle cycle per cycle 12 policy; tests
+    re-verified 711/711 green)`. Working tree has 1 modified tracked
+    file (`supabase/functions/coach-chat/index.ts` — the reserved
+    file with the uncommitted change) and the same untracked files
+    as cycles 1–26. The committed diff this cycle is the standard
+    changelog + engineering log pair. 17 commits ahead of
+    `feat/coach-deepseek-primary`.
+  - **Escalation to Jax — explicit decision needed on the
+    uncommitted reserved-file change:**
+    1. **Commit the in-progress change.** The text addition looks
+       substantive and intentional (it adds a new rule 3 about
+       re-plan execution, which is a real coaching rule, and
+       extends rule 2 with concrete pain-pattern examples). If so,
+       also bump `BASELINE_COMBINED_TOKENS` to 15_038 (and
+       `BASELINE_COMBINED_CHARS` to 60_153 = 14,933·4 + 105·4 ≈
+       recheck the chars count precisely) and `BASELINE_WORD_TOKENS`
+       per the test docstring. The new text fits the 10% headroom
+       budget (15,038 < 16,500), so no `MAX_PROMPT_TOKENS` bump is
+       needed; just the baseline constants.
+    2. **Revert the change** (`git restore
+       supabase/functions/coach-chat/index.ts`). The cycle 3
+       precedent shows this is the documented path for unrelated
+       modifications to a reserved file that show up uncommitted.
+       The tree returns to 711/711.
+    3. **Hand off the in-progress change to Titan with explicit
+       per-cycle sign-off** to touch the reserved file and bump the
+       baseline constants in the same cycle. This is the cleanest
+       way to get the change in a single reviewable commit.
+    4. **Tell Titan the next brief cycle (T9+)** is unblocked and
+       provide the next batch of tickets — the queue in the brief
+       remains drained (T1–T8 complete), and per cycle 12 the
+       standard idle answer is no longer the right shape.
+  - **Note for Jax — design-§11 open question, still parked:**
+    `sport_calendar` / `travel` memory categories decision (flagged
+    in cycle 8, 9, 10, 11, 12). No movement this cycle. The
+    `isValidMemoryCategory` export in `_shared/memory.ts` still
+    accepts them; the fixture set in `_shared/intake_fixtures.ts`
+    still folds sport-anchored memories into the existing
+    `schedule` category. A migration follow-up + fixture edit is
+    the only change needed.
+  - Skipped: nothing — there is nothing left to skip.
+
 - **`feat/memory-map` cycle 26 — queue still drained, no action taken** (idle cycle per cycle 12 policy; cycles 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, and 25 were also idle per the same policy). Branch stays green. Re-verified the working tree with `deno test --no-config --allow-read supabase/functions/_shared/*.test.ts` — **711 passed / 0 failed**. No new brief / sign-off / stand-down arrived. Titan remains idle pending new instructions from Jax.
 
 - **`feat/memory-map` cycle 19 — queue still drained, no action taken** (idle cycle per cycle 12 policy; cycles 13, 14, 15, 16, 17, and 18 were also idle per the same policy). Branch stays green. Re-verified the working tree with `deno test --no-config --allow-read supabase/functions/_shared/*.test.ts` — **711 passed / 0 failed**. No new brief / sign-off / stand-down arrived. Titan remains idle pending new instructions from Jax.
