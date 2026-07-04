@@ -25,6 +25,10 @@ export type MemoryWriteSupa = ReturnType<any>["supabase"] extends Function
   ? ReturnType<any>["supabase"]
   : ReturnType<any>;
 
+// Mirrors the agent_coach_memories `source` CHECK constraint
+// (20260702_agent_coach_memories.sql): the writable subset for this module.
+export type MemorySource = "onboarding" | "conversation" | "inferred" | "user_edit";
+
 export interface RememberInput {
   category: string;
   content: string;
@@ -117,8 +121,13 @@ export async function applyRemember(
   userId: string,
   input: RememberCandidate,
   apiKey?: string,
+  opts?: { source?: MemorySource },
 ): Promise<RememberResult> {
   const todayIso = new Date().toISOString();
+  // Which source the row is stamped with on insert. Defaults to 'conversation'
+  // (the remember-tool path). The onboarding-intake host (T14) passes
+  // 'onboarding' so intake rows are distinguishable per B-003 §5.
+  const source: MemorySource = opts?.source ?? "conversation";
 
   // 1. Fetch existing active rows (null-safe: error → treat as empty)
   let existingRows: { id: string; content: string; salience: number; last_affirmed_at: string }[] = [];
@@ -187,7 +196,7 @@ export async function applyRemember(
           category: input.category,
           content: input.content.slice(0, 200),
           salience: Math.min(5, Math.max(1, input.salience)),
-          source: "conversation",
+          source,
           status: "active",
           last_affirmed_at: todayIso,
         })
@@ -222,7 +231,7 @@ export async function applyRemember(
           category: input.category,
           content: input.content.slice(0, 200),
           salience: Math.min(5, Math.max(1, input.salience)),
-          source: "conversation",
+          source,
           status: "active",
           last_affirmed_at: todayIso,
         })

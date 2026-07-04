@@ -15,6 +15,7 @@ const steps = [
   'goal',
   'calculator',
   'training', // B-003 step 6 — training profile (T7). See docs/onboarding-context-capture.md §4.
+  'intake',   // B-003 step 7 — conversational intake (T14). Optional, skippable.
 ];
 
 const activityOptions = [
@@ -66,6 +67,9 @@ export default function OnboardingScreen({ navigation }) {
   const [trainingWindow, setTrainingWindow] = useState('');     // '' | TrainingWindow enum
   const [hasInjury, setHasInjury] = useState(null);             // null | true | false
   const [injuryText, setInjuryText] = useState('');             // free-text (body-part + description, single field for v1)
+  // B-003 step 7: conversational intake (T14). One optional free-text turn;
+  // extraction happens server-side in the onboarding-intake edge function.
+  const [intakeText, setIntakeText] = useState('');
   const { refreshData, showPaywall } = useUser();
 
   useEffect(() => {
@@ -384,34 +388,75 @@ export default function OnboardingScreen({ navigation }) {
         }
       }
 
-      // ── 3) Mark onboarding complete (legacy flag) + finish the flow ──
-      // Same finish sequence as the previous handleSaveCalculator — just
-      // gated behind step 6 instead of step 5.
-      const { error: updateError } = await supabase
-        .from('users')
-        .update({ onboarding_complete: true })
-        .eq('user_id', trainingUserId);
+      // ── 3) Advance to step 7 (conversational intake, T14) ──
+      // The completion sequence (legacy flag + paywall + waiver) moved to
+      // finishOnboarding so it runs after the intake step — whether the
+      // user typed something or hit Skip.
+      setLoading(false);
+      setStep(step + 1);
+    } catch (e) {
+      setLoading(false);
+      Alert.alert('Error', e?.message || 'Failed to save your training profile.');
+    }
+  };
 
-      if (updateError) {
-        console.error('[onboarding] users.onboarding_complete update error:', updateError);
-        Alert.alert('Error', 'Failed to complete onboarding.');
+  // ── Completion sequence (was the tail of handleTrainingProfileContinue) ──
+  // Marks the legacy onboarding_complete flag, refreshes user data, shows the
+  // paywall, and routes to the liability waiver. Called from the intake step.
+  const finishOnboarding = async (finishUserId) => {
+    const { error: updateError } = await supabase
+      .from('users')
+      .update({ onboarding_complete: true })
+      .eq('user_id', finishUserId);
+
+    if (updateError) {
+      console.error('[onboarding] users.onboarding_complete update error:', updateError);
+      Alert.alert('Error', 'Failed to complete onboarding.');
+      setLoading(false);
+      return;
+    }
+
+    // Force refresh of user data so MainTabs has correct info immediately
+    await refreshData();
+
+    // Trigger Paywall (will show if they don't have entitlement yet)
+    // This allows them to start their free trial
+    // Set to non-closable to ensure they have to make a choice
+    await showPaywall(false);
+
+    // Navigate to Liability Waiver to ensure legal check
+    navigation.replace('LiabilityWaiver');
+  };
+
+  // B-003 step 7 — conversational intake (T14). `send=true` fires the
+  // onboarding-intake edge function with whatever the user typed; `send=false`
+  // is the Skip path. Either way the flow completes: the invoke is
+  // fire-and-forget (the extraction writes are server-side and never block
+  // onboarding — mirror of the coach-chat fire-and-forget contract).
+  const handleIntakeFinish = async (send) => {
+    setLoading(true);
+    try {
+      const { data: { user: authedUser } } = await supabase.auth.getUser();
+      const intakeUserId = authedUser?.id || user?.id;
+      if (!intakeUserId) {
+        Alert.alert('Error', 'Session expired — please sign in again.');
         setLoading(false);
         return;
       }
 
-      // Force refresh of user data so MainTabs has correct info immediately
-      await refreshData();
+      const text = intakeText.trim();
+      if (send && text.length > 0) {
+        // Fire-and-forget: don't await. The function 200-noops on every
+        // failure path; onboarding never waits on a model call.
+        supabase.functions
+          .invoke('onboarding-intake', { body: { user_id: intakeUserId, text } })
+          .catch((e) => console.warn('[onboarding] intake invoke warning:', e?.message || e));
+      }
 
-      // Trigger Paywall (will show if they don't have entitlement yet)
-      // This allows them to start their free trial
-      // Set to non-closable to ensure they have to make a choice
-      await showPaywall(false);
-
-      // Navigate to Liability Waiver to ensure legal check
-      navigation.replace('LiabilityWaiver');
+      await finishOnboarding(intakeUserId);
     } catch (e) {
       setLoading(false);
-      Alert.alert('Error', e?.message || 'Failed to save your training profile.');
+      Alert.alert('Error', e?.message || 'Failed to complete onboarding.');
     }
   };
 
@@ -1591,6 +1636,80 @@ export default function OnboardingScreen({ navigation }) {
             disabled={loading}
           >
             <Text style={[backButtonText, loading && { color: '#94a3b8' }]}>Back</Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    );
+  }
+
+  // ── B-003 step 7: conversational intake (T14) ──
+  // One optional free-text turn. The model extraction (dislikes, motivation,
+  // durable memories) runs server-side in the onboarding-intake edge function,
+  // invoked fire-and-forget from handleIntakeFinish. Skip carries no penalty.
+  if (steps[step] === 'intake') {
+    return (
+      <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 24, paddingTop: 80, backgroundColor: '#1A1A1A', paddingBottom: 60 }}>
+        <Text style={{ fontSize: 22, fontWeight: '700', marginBottom: 4, textAlign: 'center', color: '#F5F5F5' }}>
+          One last thing
+        </Text>
+        <Text style={{ fontSize: 14, color: '#AAAAAA', textAlign: 'center', marginBottom: 24, paddingHorizontal: 12 }}>
+          Before we start — anything you want your coach to know about how you train, what you like or dislike, or why you're here?
+        </Text>
+
+        <View style={{ backgroundColor: '#2A2A2A', borderRadius: 14, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: '#404040' }}>
+          <Text style={{ fontSize: 13, color: '#D4AF37', fontWeight: '700', marginBottom: 6 }}>
+            Your coach
+          </Text>
+          <Text style={{ fontSize: 14, color: '#F5F5F5', lineHeight: 20 }}>
+            Tell me in your own words — "I hate running", "bad knee, no deep squats", "training for a comp in November", "mornings only". I'll remember.
+          </Text>
+        </View>
+
+        <TextInput
+          style={{
+            borderWidth: 1,
+            borderColor: '#404040',
+            borderRadius: 12,
+            padding: 14,
+            backgroundColor: '#2A2A2A',
+            color: '#F5F5F5',
+            fontSize: 15,
+            minHeight: 120,
+            textAlignVertical: 'top',
+            marginBottom: 20,
+          }}
+          placeholder="Type anything — or skip"
+          placeholderTextColor="#666"
+          value={intakeText}
+          onChangeText={setIntakeText}
+          multiline
+          maxLength={2000}
+          testID="intake-text"
+        />
+
+        <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
+          <TouchableOpacity
+            style={[nextButtonStyle, loading && { opacity: 0.7 }]}
+            onPress={() => handleIntakeFinish(true)}
+            disabled={loading || intakeText.trim().length === 0}
+            testID="intake-send"
+          >
+            <Text style={nextButtonText}>
+              {loading ? 'Finishing...' : 'Send & finish'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[backButtonStyle, loading && { opacity: 0.5 }]}
+            onPress={() => handleIntakeFinish(false)}
+            disabled={loading}
+            testID="intake-skip"
+          >
+            <Text style={[backButtonText, loading && { color: '#94a3b8' }]}>Skip</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 8 }}>
+          <TouchableOpacity onPress={() => setStep(step - 1)} disabled={loading}>
+            <Text style={{ color: '#AAAAAA', fontSize: 14, padding: 8 }}>Back</Text>
           </TouchableOpacity>
         </View>
       </ScrollView>
