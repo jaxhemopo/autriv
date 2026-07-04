@@ -1,7 +1,15 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState } from "react";
-import { coachChat, getTodayCards, logExercise, type ChatTurn, type TraceTurn } from "@/lib/coach";
+import {
+  coachChat,
+  flagExerciseDemo,
+  getIsPremium,
+  getTodayCards,
+  logExercise,
+  type ChatTurn,
+  type TraceTurn,
+} from "@/lib/coach";
 import type { Exercise, WorkoutCard } from "@/lib/types";
 
 const GREETING =
@@ -127,10 +135,16 @@ export default function ChatCoach() {
   const [err, setErr] = useState<string | null>(null);
   const [usage, setUsage] = useState({ prompt: 0, output: 0, total: 0, last: 0 });
   const [copied, setCopied] = useState(false);
+  // T15: daily-cap state. When the budget gate answers instead of the model,
+  // the reply renders normally, cards stay interactive, and this banner
+  // explains why the coach went quiet (+ upgrade affordance on free tier).
+  const [capped, setCapped] = useState(false);
+  const [isPremium, setIsPremium] = useState<boolean | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     getTodayCards().then((c) => setCards(c)).catch(() => {});
+    getIsPremium().then(setIsPremium).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -149,6 +163,7 @@ export default function ChatCoach() {
     try {
       const res = await coachChat(next.filter((m) => m.content !== GREETING));
       setMessages([...next, { role: "assistant", content: res.reply, trace: res.trace }]);
+      setCapped(res.capped);
       const fresh = res.cards?.length ? res.cards : await getTodayCards();
       setCards(fresh);
       // Pop open the newest card so the change is visible.
@@ -234,6 +249,34 @@ export default function ChatCoach() {
 
       {err && <div className="banner err">{err}</div>}
 
+      {capped && (
+        <div
+          className="banner warn"
+          style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}
+        >
+          <span>
+            ⏳ Daily coaching limit reached — your cards and plan still work. The chat lane resets tomorrow (UTC).
+          </span>
+          {isPremium === false && (
+            <span
+              style={{
+                whiteSpace: "nowrap",
+                padding: "3px 12px",
+                borderRadius: 999,
+                fontWeight: 700,
+                fontSize: 12,
+                color: "#E7B53C",
+                background: "rgba(231,181,60,0.12)",
+                border: "1px solid rgba(231,181,60,0.38)",
+              }}
+              title="Upgrade in the Autriv app for more daily coaching"
+            >
+              ★ Upgrade for more daily coaching
+            </span>
+          )}
+        </div>
+      )}
+
       {usage.total > 0 && (
         <div className="tokens">
           🔢 {usage.last.toLocaleString()} last · {usage.total.toLocaleString()} session
@@ -313,12 +356,35 @@ function CardView({
   );
 }
 
+// T15: long-press duration for the "Wrong video?" flag on touch devices.
+const LONG_PRESS_MS = 550;
+
 function ExerciseRow({ ex, showLog, onLog }: { ex: Exercise; showLog: boolean; onLog: (logged: { weight?: string; reps?: string }) => Promise<void> }) {
   const prev = (ex.logged ?? {}) as { weight?: string; reps?: string };
   const [weight, setWeight] = useState(prev.weight ?? "");
   const [reps, setReps] = useState(prev.reps ?? "");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  // T15: demo flag state. "idle" → confirm → "flagged" (or silent skip when
+  // the catalog row isn't found — flag UI is polish, never critical path).
+  const [flagState, setFlagState] = useState<"idle" | "flagged">("idle");
+  const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  async function flagDemo() {
+    if (flagState === "flagged") return;
+    if (!window.confirm(`Wrong video for “${ex.name}”? Flag the demo so it gets re-resolved.`)) return;
+    const res = await flagExerciseDemo(ex.name);
+    if (res === "flagged") setFlagState("flagged");
+    // not_found / error: skip silently per spec — no catalog row, no flag UI.
+  }
+
+  function pressStart() {
+    pressTimer.current = setTimeout(() => void flagDemo(), LONG_PRESS_MS);
+  }
+  function pressEnd() {
+    if (pressTimer.current) clearTimeout(pressTimer.current);
+    pressTimer.current = null;
+  }
 
   async function save() {
     setSaving(true);
@@ -333,7 +399,36 @@ function ExerciseRow({ ex, showLog, onLog }: { ex: Exercise; showLog: boolean; o
 
   return (
     <li>
-      <strong>{ex.name}</strong>
+      <strong
+        onContextMenu={(e) => {
+          // Right-click = desktop stand-in for long-press.
+          if (!ex.video_link) return;
+          e.preventDefault();
+          void flagDemo();
+        }}
+        onTouchStart={ex.video_link ? pressStart : undefined}
+        onTouchEnd={pressEnd}
+        onTouchCancel={pressEnd}
+        style={ex.video_link ? { userSelect: "none" } : undefined}
+      >
+        {ex.name}
+      </strong>
+      {ex.video_link && (
+        <a
+          href={ex.video_link}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={flagState === "flagged" ? "Demo flagged — thanks" : `Watch a demo of ${ex.name} (long-press / right-click the name to flag a wrong video)`}
+          style={{
+            marginLeft: 8,
+            textDecoration: "none",
+            fontSize: 13,
+            opacity: flagState === "flagged" ? 0.35 : 0.9,
+          }}
+        >
+          {flagState === "flagged" ? "▶ ⚑" : "▶"}
+        </a>
+      )}
       {ex.prescription && (
         <div className="presc" style={{ marginTop: 4 }}>
           {String(ex.prescription).split("\n").map((line, i) => {

@@ -65,6 +65,10 @@ export interface CoachChatResult {
   cards: WorkoutCard[];
   usage: TokenUsage;
   trace: TraceTurn[];
+  // T15: true when the tier-budget gate answered instead of the model
+  // (daily cap hit). Cards stay valid and interactive; only the chat lane
+  // is capped until the UTC day rolls.
+  capped: boolean;
 }
 
 export async function coachChat(messages: ChatTurn[], date = today()): Promise<CoachChatResult> {
@@ -74,13 +78,62 @@ export async function coachChat(messages: ChatTurn[], date = today()): Promise<C
     body: { messages: clean, date },
   });
   if (error) throw error;
-  const d = data as { reply: string; cards?: WorkoutCard[]; card?: WorkoutCard | null; usage?: TokenUsage; trace?: TraceTurn[] };
+  const d = data as { reply: string; cards?: WorkoutCard[]; card?: WorkoutCard | null; usage?: TokenUsage; trace?: TraceTurn[]; capped?: boolean };
   return {
     reply: d.reply,
     cards: d.cards ?? (d.card ? [d.card] : []),
     usage: d.usage ?? { prompt: 0, output: 0, total: 0 },
     trace: d.trace ?? [],
+    capped: d.capped === true,
   };
+}
+
+// ---- T15: demo-video flagging + tier lookup ------------------------------------
+
+// Mirror of normalizeName in supabase/functions/_shared/coach.ts:21 — the
+// exercise_catalog key. Keep byte-identical semantics: lowercase, collapse
+// whitespace, trim.
+export function normalizeExerciseName(s: string): string {
+  return String(s ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+export type FlagDemoResult = "flagged" | "not_found" | "error";
+
+// Long-press "Wrong video?" → bounded write via the SECURITY DEFINER RPC.
+// The catalog id is looked up by normalized name; if the row isn't there
+// (cache row deleted, name drifted), we skip silently — the flag UI is
+// polish, never critical path.
+export async function flagExerciseDemo(exerciseName: string): Promise<FlagDemoResult> {
+  try {
+    const { data, error } = await supabase
+      .from("exercise_catalog")
+      .select("id")
+      .eq("normalized_name", normalizeExerciseName(exerciseName))
+      .maybeSingle();
+    if (error || !data?.id) return "not_found";
+
+    const { error: rpcError } = await supabase.rpc("flag_exercise_demo", {
+      catalog_id: data.id,
+    });
+    return rpcError ? "error" : "flagged";
+  } catch {
+    return "error";
+  }
+}
+
+// Tier lookup for the capped-state upgrade affordance (free tier only).
+// null = unknown (row/column missing) — treat as free-tier-unknown, no upsell.
+export async function getIsPremium(): Promise<boolean | null> {
+  try {
+    const { data, error } = await supabase
+      .from("user_profiles")
+      .select("is_premium")
+      .maybeSingle();
+    if (error || !data) return null;
+    return data.is_premium === true;
+  } catch {
+    return null;
+  }
 }
 
 // All of today's cards (one per session type), newest-relevant first, skipping skipped.
