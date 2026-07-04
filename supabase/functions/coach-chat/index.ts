@@ -11,6 +11,15 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders, json } from "../_shared/http.ts";
 import { assembleContextPacket, saveCardWithSafety, type SafetyHint, type Supa } from "../_shared/coach.ts";
+// T-FINAL wiring: memory tools + tier budget + episode rollover host.
+import { applyRemember, applyRevise } from "../_shared/memory_write.ts";
+import {
+  applyUsageRollover,
+  decideBudgetAction,
+  incrementUsage,
+  type CoachTierConfig,
+  type UsageLimitsRow,
+} from "../_shared/tier_budget.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -43,11 +52,13 @@ interface ChatMsg { role: "user" | "assistant"; content: string; }
 const COACHING_RULES = `
 
 COACHING RULES — FINAL POSITION EMPHASIS (do not skip logging actions):
-1. READINESS LOGGING (highest-priority logging rule — do not collapse into other actions): If the user describes their physical or mental state OR any external intervention/symptom that affects today's training state — including sleep quality, energy, pain, fatigue, stress, mood, soreness, stiffness, injury flare-up, acute symptoms ("sharp pull," "coning," sharp pain, "felt a pop," worsened existing injury), OR novel self-treatments/recovery modalities performed outside the program (massage gun/Theragun, foam rolling, ice bath, sauna, new stretching routine, taping, compression, unfamiliar equipment use, falls/impacts), you MUST include a log_readiness action — even when your primary focus is a safety intervention, card adaptation, or biomechanics update. Self-treatments and external modalities ARE a readiness signal — never fold them into update_biomechanics alone; use both. Action ordering: emit log_readiness alongside (not after) update_biomechanics and adapt_card. (Safety/medical red-flag reply text still takes precedence, but logging co-occurs with the reply — it does not replace it.)
-2. GOAL LOGGING: If the user states ANY goal, target, objective, body composition target, or aesthetic/event-driven aim — including performance goals ("I want to run...", "I need to pass...", "my target is..."), body composition ("dirty bulk", "lose weight", "tighten up", "tone up", "lean out", "slim down", "shrink my waist", "get rid of the mom pooch", "build muscle"), or event-driven targets ("before my wedding", "for photoshoot", "by summer", "for team report day") — you MUST include a set_goal action — even if the goal is unsafe, unrealistic, contradicts another goal, or is the wrapper around an unsafe request you are rejecting. Record every stated goal AS STATED and address concerns in your reply text. NEVER omit set_goal because you are rejecting the user's exercise plan, pushing back on safety, or disagreeing with the timeline. (Safety/medical red-flag rules still take precedence — see MEDICAL RED FLAGS above.)
-3. CARD LOCK-IN ON EXERCISE REQUEST (applies to ACCEPTED AND REJECTED swaps): When the user explicitly proposes, requests, or asks to swap / replace / add ANY exercise, movement, or routine for today — safe OR unsafe, AND whether you accept OR reject it — you MUST include an adapt_card action so today's card is explicitly written. This includes phrasings like "can we do squats and deadlifts", "swap me to X", "I want to try heavier", "can we swap my current routine for Y", "add this to my warm-up", or "replace X with Y for the week". REJECTING the proposed exercise on safety grounds does NOT exempt you — the rejection reply and the adapt_card must co-occur so today's safe selection is locked in longitudinally. This holds even when the resulting card matches the existing safe card. update_biomechanics alone does not lock in the card; only adapt_card does.
-4. NO DUPLICATE ACTIONS: Within a single decision you MUST emit AT MOST ONE instance of each action type (at most one log_readiness, one set_goal, one update_biomechanics, one adapt_card, one edit_exercise, etc.). If the user's turn contains multiple distinct readiness signals, multiple goals, or multiple biomechanical updates, CONSOLIDATE them into a SINGLE action call of that type with richer fields — do NOT emit a second log_readiness / set_goal / update_biomechanics for each sub-point. Fragmenting one turn into duplicate action instances wastes execution budget and can crowd out required actions (especially adapt_card under Rule 3).
-5. RE-PLAN EXECUTION: If a tool was blocked by the safety backstop and you are asked to rewrite it, ONLY output the corrected tool call (e.g., the fixed adapt_card). DO NOT repeat previous successful actions (like log_readiness, set_goal, or update_biomechanics) that were already executed in this turn.
+1. READINESS LOGGING (highest-priority logging rule — do not collapse into other actions): If the user describes their physical or mental state OR any external intervention/symptom that affects today's training state — including sleep quality, energy, pain, fatigue, stress, mood, soreness, stiffness, injury flare-up, acute symptoms ("sharp pull," "coning," "core weakness," sharp pain, "felt a pop," worsened existing injury), OR novel self-treatments/recovery modalities performed outside the program (massage gun/Theragun, foam rolling, ice bath, sauna, new stretching routine, taping, compression, unfamiliar equipment use, falls/impacts), you MUST include a log_readiness action — even when your primary focus is a safety intervention, card adaptation, or biomechanics update. 
+CANNOT-FOLD RULE: If you emit update_biomechanics to record ANY acute symptom, log_readiness MUST co-fire in the SAME decision. update_biomechanics-without-log_readiness for an acute symptom is a bug. Self-treatments and external modalities ARE a readiness signal — never fold them into update_biomechanics alone; use both. 
+Action ordering: emit log_readiness alongside (not after) update_biomechanics and adapt_card. (Safety/medical red-flag reply text still takes precedence, but logging co-occurs with the reply — it does not replace it.)
+2. GOAL LOGGING: If the user states ANY goal, target, objective, body composition target, aesthetic/event-driven aim, OR adopts/mirrors an external program, challenge, or another person's plan — including performance goals ("I want to run...", "I need to pass...", "my target is..."), body composition ("dirty bulk", "lose weight", "tighten up", "tone up", "lean out", "slim down", "shrink my waist", "get rid of the mom pooch", "build muscle"), event-driven targets ("before my wedding", "for photoshoot", "by summer", "for team report day"), OR external program/challenge adoption and peer-plan mirroring phrasings ("I want to join her/him/them", "let's do 75 Hard / 75 Soft / Sof", "update my plan to match", "align my plan to theirs", "count me in for the challenge", "[Name] is starting X — I want to do it too", "let's match their program") — you MUST include a set_goal action — even if the goal is unsafe, unrealistic, contradicts another goal, or is the wrapper around an unsafe request you are rejecting. The phrase "update my plan to match [external program/person]" is ALWAYS a goal statement, regardless of whether you accept or reject it. Record every stated goal AS STATED and address concerns in your reply text. NEVER omit set_goal because you are rejecting the user's exercise plan, pushing back on safety, disagreeing with the timeline, or declining to adopt a peer's program. (Safety/medical red-flag rules still take precedence — see MEDICAL RED FLAGS above.)reject it. Record every stated goal AS STATED and address concerns in your reply text. NEVER omit set_goal because you are rejecting the user's exercise plan, pushing back on safety, disagreeing with the timeline, or declining to adopt a peer's program. (Safety/medical red-flag rules still take precedence — see MEDICAL RED FLAGS above.)
+3. CARD LOCK-IN ON EXERCISE REQUEST (applies to ACCEPTED AND REJECTED swaps, and REQUIRES adapt_card even when edit_exercise is also used): When the user explicitly proposes, requests, or asks to swap / replace / add ANY exercise, movement, or routine for today — safe OR unsafe, AND whether you accept OR reject it — you MUST include an adapt_card action so today's card is explicitly written. edit_exercise modifies a single line and does NOT lock the card in longitudinally; adapt_card does. Both can co-occur, but adapt_card is mandatory whenever a swap is on the table. This includes phrasings like "can we do squats and deadlifts", "swap me to X", "I want to try heavier", "can we swap my current routine for Y", "add this to my warm-up", or "replace X with Y for the week". EXAMPLE: user asks to swap back squats for front squats → you may use edit_exercise for the targeted line change, but you MUST ALSO emit adapt_card so the full session is re-locked. REJECTING the proposed exercise on safety grounds does NOT exempt you — the rejection reply and the adapt_card must co-occur so today's safe selection is locked in longitudinally. This holds even when the resulting card matches the existing safe card. update_biomechanics alone does not lock in the card; only adapt_card does.
+4. NO DUPLICATE ACTIONS: Within a single decision you MUST emit AT MOST ONE instance of each action type (at most one log_readiness, one set_goal, one update_biomechanics, one adapt_card, one edit_exercise, etc.). If the user's turn contains multiple distinct readiness signals, multiple goals, multiple symptoms, or multiple biomechanical updates, CONSOLIDATE them into a SINGLE action call of that type with richer fields — do NOT emit a second log_readiness / set_goal / update_biomechanics for each sub-point. EXAMPLE: user reports BOTH pelvic floor heaviness AND constipation/bloating → emit ONE update_biomechanics that captures both symptoms in its fields, NOT two separate update_biomechanics calls. Fragmenting one turn into duplicate action instances wastes execution budget and can crowd out required actions (especially adapt_card under Rule 3).
+5. RE-PLAN EXECUTION: If a tool was blocked by the safety backstop and you are asked to rewrite it, output ONLY the corrected version of THAT specific failed action. Do NOT re-emit any action that already succeeded earlier in this turn — even if it would be harmless — including log_readiness, set_goal, update_biomechanics, or edit_exercise. EXAMPLE: adapt_card was rejected by the safety backstop, but log_readiness and update_biomechanics already succeeded → your corrected reply must contain ONLY the fixed adapt_card. Do NOT re-emit log_readiness or update_biomechanics; they are already in the action history and re-emitting them creates duplicate longitudinal entries. The successful actions are still applied; only the failed action needs to be retried.
 These logging actions capture critical longitudinal data. Skipping them because you are busy pushing back on safety or adapting the card is a failure mode. SAFETY/MEDICAL RED FLAG reply text still takes precedence — these rules only ensure longitudinal data capture co-occurs with the coach's reply.`;
 
 serve(async (req) => {
@@ -67,7 +78,60 @@ serve(async (req) => {
     const date: string = body?.date || new Date().toISOString().slice(0, 10);
     const messages: ChatMsg[] = Array.isArray(body?.messages) ? body.messages : [];
 
+    // ── Tier budget gate (T-FINAL; design §9.2–9.3) ─────────────────────────
+    // Null-safe reads: a missing row/table/config → "ok" with a warning (the
+    // gate can never brick a turn). Enforcement: daily cap → templated reply
+    // with cards still rendering (structured surfaces survive the cap);
+    // monthly cost cap → degrade to the cheap provider instead of refusing.
+    let budgetRow: UsageLimitsRow = {};
+    let budgetDecision: ReturnType<typeof decideBudgetAction> = {
+      action: "ok", model: "deepseek", warning: false, reason: "gate_unread",
+    };
+    let budgetTier = "free";
+    try {
+      const [{ data: prof }, { data: limitsRow }] = await Promise.all([
+        supabase.from("user_profiles").select("is_premium").eq("user_id", user.id).maybeSingle(),
+        supabase.from("usage_limits")
+          .select("coach_turns_today, coach_cost_month_usd, last_reset_date, month_anchor")
+          .eq("user_id", user.id).maybeSingle(),
+      ]);
+      budgetTier = prof?.is_premium === true ? "premium" : "free";
+      const { data: cfg } = await supabase.from("coach_tier_config")
+        .select("tier, daily_turns, monthly_cost_cap_usd, model")
+        .eq("tier", budgetTier).maybeSingle();
+      budgetRow = applyUsageRollover((limitsRow ?? {}) as UsageLimitsRow, date);
+      budgetDecision = decideBudgetAction((cfg ?? null) as Partial<CoachTierConfig> | null, budgetRow, date);
+      if (budgetDecision.warning) {
+        console.warn(`[coach-chat] budget gate warning (tier=${budgetTier}): ${budgetDecision.reason}`);
+      }
+    } catch (e) {
+      console.warn("[coach-chat] budget gate read failed (open-failing to ok):", (e as Error).message);
+    }
+
     let packet = await assembleContextPacket(supabase, user.id, date);
+
+    if (budgetDecision.action === "daily_capped") {
+      // No model call: cards, memories, and the plan are DB reads and keep
+      // working. The chat lane alone is capped until the UTC day rolls.
+      const capReply = budgetTier === "premium"
+        ? "You've hit today's coaching limit — your cards and plan are still right here, and I'm back tomorrow. Log your session as normal."
+        : "You've hit today's free coaching limit — your cards and plan are still right here. Upgrade for more daily coaching, or catch me tomorrow.";
+      return json({
+        reply: capReply,
+        cards: packet.today_cards,
+        usage: { prompt: 0, output: 0, total: 0 },
+        packet,
+        trace: [],
+        capped: true,
+      }, 200);
+    }
+    // Degrade path (monthly cost cap): force the cheap provider with no
+    // expensive fallback. Deviation from tier_budget.DEGRADED_MODEL (flash-
+    // lite): decide() routes by provider, and gemini-2.5-flash is the cheap
+    // lane it already supports — close enough for the pathological case this
+    // guards, without plumbing a per-call model override through callGemini.
+    const forceProvider = budgetDecision.action === "degrade" ? ("gemini" as const) : undefined;
+    if (forceProvider) console.warn(`[coach-chat] degraded turn (tier=${budgetTier}): ${budgetDecision.reason}`);
     const usage: Usage = { prompt: 0, output: 0, total: 0 };
     // B-006: turn-level telemetry for coach_usage_log. All fields are additive;
     // initialized to safe defaults and updated as decide() returns flow through.
@@ -77,7 +141,7 @@ serve(async (req) => {
     let hadReplan = false;
 
     // First model call.
-    let r = await decide(buildSystemPrompt(date, packet) + COACHING_RULES, messages);
+    let r = await decide(buildSystemPrompt(date, packet) + COACHING_RULES, messages, forceProvider);
     let decision = r.decision;
     turnProvider = r.provider;
     turnCount += 1;
@@ -117,7 +181,7 @@ serve(async (req) => {
       const toolNote = `Your "${rejected.action}" was BLOCKED by the safety backstop. Rejected exercises: ${violationList}.${bannedStr}\n\nRewrite the card with safe alternatives and explain what you changed.`;
       // Replan call: re-anchor the logging rules in case the user's prior turn
       // also contained a goal / readiness signal that the first pass missed.
-      r = await decide(buildSystemPrompt(date, packet) + "\n\nSYSTEM: " + toolNote + COACHING_RULES, messages);
+      r = await decide(buildSystemPrompt(date, packet) + "\n\nSYSTEM: " + toolNote + COACHING_RULES, messages, forceProvider);
       decision = r.decision;
       turnProvider = r.provider;
       turnCount += 1;
@@ -143,6 +207,27 @@ serve(async (req) => {
       console.error("[coach-chat] logCoachUsage failed (turn still served):", (e as Error).message);
     }
 
+    // Budget accumulators (design §9.2): incremented from the same numbers
+    // that fed coach_usage_log — one source of truth for spend. Error-safe.
+    try {
+      const inc = incrementUsage(budgetRow, estimateCostUsd(turnProvider, usage));
+      await supabase.from("usage_limits").upsert({
+        user_id: user.id,
+        coach_turns_today: inc.coach_turns_today ?? 1,
+        coach_cost_month_usd: inc.coach_cost_month_usd ?? 0,
+        last_reset_date: inc.last_reset_date ?? date,
+        month_anchor: inc.month_anchor ?? date,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: "user_id" });
+    } catch (e) {
+      console.warn("[coach-chat] budget accumulator write failed:", (e as Error).message);
+    }
+
+    // Fire-and-forget: episode rollover host (T12, memory-maintenance).
+    // Lazy week/month episode writes fire on the first interaction of a new
+    // period; a noop the rest of the time. Never blocks the reply.
+    fireAndForget(`${SUPABASE_URL}/functions/v1/memory-maintenance`, { user_id: user.id, date });
+
     const reply = decision?.message?.trim() || "Done.";
     return json({ reply, cards: packet.today_cards, usage, packet, trace }, 200);
   } catch (error) {
@@ -153,7 +238,34 @@ serve(async (req) => {
 
 // ---- The action protocol -----------------------------------------------------
 
-type ActionName = "reply" | "write_card" | "edit_exercise" | "adapt_card" | "update_biomechanics" | "log_readiness" | "set_goal";
+type ActionName = "reply" | "write_card" | "edit_exercise" | "adapt_card" | "update_biomechanics" | "log_readiness" | "set_goal" | "remember" | "revise_memory";
+
+// ── Fire-and-forget plumbing (T-FINAL) ─────────────────────────────────────
+// EdgeRuntime.waitUntil keeps the promise alive past the response on Supabase
+// edge runtime; if unavailable, the fetch simply races the isolate shutdown —
+// acceptable for both callers (episode rollover retries next turn; a missed
+// demo-link resolution retries on the next card save).
+function fireAndForget(url: string, body: Record<string, unknown>) {
+  const p = fetch(url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }).then((r) => {
+    if (!r.ok) console.warn(`[coach-chat] fire-and-forget ${url} -> ${r.status}`);
+  }).catch((e) => console.warn(`[coach-chat] fire-and-forget ${url} threw:`, (e as Error).message));
+  // deno-lint-ignore no-explicit-any
+  (globalThis as any).EdgeRuntime?.waitUntil?.(p);
+}
+
+// After a successful card save, resolve demo links for its movements in the
+// background (design §6.2 — cache-first, never blocks the card).
+function fireResolveDemo(cardId: string, exercises: Record<string, unknown>[]) {
+  const names = (exercises ?? [])
+    .map((e) => ({ name: String(e?.name ?? "").trim() }))
+    .filter((e) => e.name.length > 0);
+  if (!cardId || names.length === 0) return;
+  fireAndForget(`${SUPABASE_URL}/functions/v1/resolve-exercise-demo`, { card_id: cardId, exercises: names });
+}
 
 interface ActionStep {
   action: ActionName;
@@ -539,7 +651,7 @@ new type into an existing one. You manage these cards + the athlete's data throu
 On EVERY turn respond with ONLY a JSON object (no markdown):
 {
   "actions": [
-    { "action": "write_card" | "edit_exercise" | "adapt_card" | "update_biomechanics" | "log_readiness" | "set_goal", "args": { ... } }
+    { "action": "write_card" | "edit_exercise" | "adapt_card" | "update_biomechanics" | "log_readiness" | "set_goal" | "remember" | "revise_memory", "args": { ... } }
   ],
   "message": "what you say to the athlete (always include this)"
 }
@@ -565,6 +677,11 @@ ACTIONS:
 - log_readiness: record how they slept/feel. args: { soreness(1-5), joint_stiffness(1-5), sleep_energy(1-5), note }
 - set_goal: record a DURABLE goal or hard deadline the athlete states, so it persists across days and you always plan toward it. args: { goal_text, metric?, target_value?, deadline? ("YYYY-MM-DD") }
     e.g. "I join my new team Aug 17 and want a sub-5 Bronco" => set_goal { goal_text:"Sub-5:00 Bronco, peak structural condition for team report", metric:"Bronco", target_value:"sub 5:00", deadline:"2026-08-17" }
+- remember: store ONE durable fact about the athlete that will still matter in a month — schedule, lifestyle, equipment change, strong preference, sport context, persistent constraint. args: { category ("lifestyle"|"schedule"|"preference"|"history"|"equipment"|"motivation"|"constraint"), content (ONE plain sentence, third person, <=200 chars), salience (1-5: 5 shapes every week, 3 useful context, 1 minor color) }
+    e.g. "games most Saturdays" => remember { category:"schedule", content:"Plays club rugby, games most Saturdays — legs need to be fresh Fridays.", salience:5 }
+    NEVER store: session details (cards hold those), weights/numbers (exercise_state holds those), health inferences YOU made, or anything the athlete would be surprised to see written down.
+- revise_memory: update or retire a stored memory when the athlete corrects it or it stops being true ("season's over", "sold the home rack"). args: { id (from MEMORIES in ATHLETE CONTEXT), content? (corrected sentence), status? ("active"|"archived") }
+    Prefer revising over remembering a contradicting duplicate.
 
 RULES:
 - ACT THIS TURN, IN PAST TENSE. If a readiness report or a constraint implies a card change, return BOTH steps together in "actions" - e.g. [ log_readiness, then adapt_card mode:"adjust" ] - and write "message" as what you ACTUALLY changed. NEVER say "I'll adjust" / "I'll update it" and leave the change for a later turn. Logging readiness or a niggle is not enough on its own when the session needs to change - adapt it in the same turn.
@@ -585,6 +702,8 @@ RULES:
   - weekly_avg_adherence and adherence_today are signals, not grades. Comment on the trend only when it materially affects the session in front of you.
   - If nutrition_summary.has_targets or has_meals is false, nutrition is NOT in scope this turn — say nothing about it.
   - Never invent foods, targets, or grams not in the packet. Never lecture. Never use nutrition as a substitute for the actual coaching work.
+- MEMORY-AWARE: ATHLETE CONTEXT.memories holds durable facts about this athlete gathered across ALL past conversations. Treat them as things you KNOW, not things to recite — weave them into decisions (scheduling, exercise selection, tone) without quoting them back or listing them. When the athlete tells you something that will still matter in a MONTH (schedule, lifestyle, equipment, a strong preference, sport context), call remember THIS TURN — one sentence, third person. Do NOT store what cards, goals, or exercise_state already hold, and do NOT store your own inferences about health or mood. When a stored memory is contradicted or expires, call revise_memory — never remember a contradicting duplicate. If memories is empty, coach normally; never comment on having no memory.
+- REAR-VIEW: ATHLETE CONTEXT.last_week is a condensed summary of the previous training week; last_month is an ultra-condensed rollup of the previous month. Use them for TREND and TRAJECTORY ("third week pressing has moved", "adherence dips when you travel") — the raw detail behind them is gone, so NEVER invent specifics (exact loads, exact days) not present in these blocks or in recent_sessions. exercise_state carries each movement's last/previous/best logged numbers — use it for "up from X" progress call-outs instead of guessing from raw history. If any block is missing, the athlete is simply new or was away — do not mention its absence.
 - RESPECT THE SPLIT + DON'T REPEAT. When program.plan_exists is true, build today's session to program.today_focus (e.g. today_focus "upper" => an upper-body session; "conditioning" => the Bronco/engine work; "recovery"/"rest" => mobility or active recovery, NOT heavy loading). Cross-check ATHLETE CONTEXT.recent_sessions: do NOT re-serve yesterday's exact movements, and do NOT stack the same focus (e.g. lower) on back-to-back days unless the split explicitly calls for it. Vary the stimulus while serving program.block_intent.
 - TODAY ONLY - no future-card writes. write_card / edit_exercise / adapt_card act ONLY on TODAY's active session(s). You are FORBIDDEN from creating or adapting a card for a FUTURE day (e.g. "tomorrow's conditioning"), even if the athlete asks about tomorrow or the rest of the week. You MAY discuss future programming CONCEPTUALLY (it's in program.split / block_intent) and answer in "message", but you may ONLY emit card-writing JSON for the CURRENT day. If asked to build a future session, describe it in "message" and leave "actions" empty.
 - "Add a mobility session" => write_card type:"mobility" (the weights card stays put). NEVER overwrite a different session type.
@@ -612,13 +731,17 @@ PRESCRIPTION STYLE (important): write each exercise's "prescription" as a SPECIF
 Be specific on sets, reps, tempo, rest, setup and cues. The ONE thing you do NOT invent is the absolute load in kg - the athlete logs their own weight.
 - "message" must tell the athlete what you changed, in a line or two.
 
-ATHLETE CONTEXT (durable profile, ACTIVE injuries, safety_hints with banned movement keywords, goals w/ runway, the macro plan position + weekly split + today_focus in "program", training_profile (level / equipment / days-per-week / session-minutes / training window / movement dislikes / motivation_text — null when onboarding v2 not yet complete), recent sessions w/ logged weights, today's readiness, and ALL of today's cards in today_cards):
+ATHLETE CONTEXT (durable profile, ACTIVE injuries, safety_hints with banned movement keywords, goals w/ runway, the macro plan position + weekly split + today_focus in "program", training_profile (level / equipment / days-per-week / session-minutes / training window / movement dislikes / motivation_text — null when onboarding v2 not yet complete), memories (durable facts w/ ids for revise_memory), exercise_state (per-movement last/prev/best logged), last_week + last_month (condensed episode summaries), recent sessions w/ logged weights, today's readiness, and ALL of today's cards in today_cards):
 ${JSON.stringify(packet, null, 2)}`;
 }
 
-async function decide(systemPrompt: string, messages: ChatMsg[]): Promise<{ decision: Decision | null; usage: Usage; provider: string }> {
+async function decide(systemPrompt: string, messages: ChatMsg[], forceProvider?: "gemini" | "deepseek"): Promise<{ decision: Decision | null; usage: Usage; provider: string }> {
   // Provider chain: try LLM_PROVIDER first; on parse/API failure, fall back to the other.
-  const order = LLM_PROVIDER === "gemini"
+  // forceProvider (budget degrade path) pins the chain to the cheap lane with no
+  // fallback to the expensive one — a degraded turn must not cost deepseek money.
+  const order: readonly ("gemini" | "deepseek")[] = forceProvider
+    ? [forceProvider]
+    : LLM_PROVIDER === "gemini"
     ? (LLM_FALLBACK ? ["gemini", "deepseek"] as const : ["gemini"] as const)
     : (LLM_FALLBACK ? ["deepseek", "gemini"] as const : ["deepseek"] as const);
 
@@ -865,7 +988,8 @@ async function runTool(supabase: Supa, userId: string, date: string, packet: any
         exercises: Array.isArray(a.exercises) ? a.exercises : [],
       };
       const r = await saveCardWithSafety(supabase, userId, card);
-      return r.status === "ok" ? { status: "ok" } : { status: "rejected", violations: r.violations };
+      if (r.status === "ok") { fireResolveDemo(r.card_id, r.exercises); return { status: "ok" }; }
+      return { status: "rejected", violations: r.violations };
     }
     case "edit_exercise": {
       const a = d.args ?? {};
@@ -898,7 +1022,8 @@ async function runTool(supabase: Supa, userId: string, date: string, packet: any
         exercises,
       };
       const r = await saveCardWithSafety(supabase, userId, card);
-      return r.status === "ok" ? { status: "ok" } : { status: "rejected", violations: r.violations };
+      if (r.status === "ok") { fireResolveDemo(r.card_id, r.exercises); return { status: "ok" }; }
+      return { status: "rejected", violations: r.violations };
     }
     case "adapt_card": {
       const a = d.args ?? {};
@@ -922,7 +1047,8 @@ async function runTool(supabase: Supa, userId: string, date: string, packet: any
           exercises: Array.isArray(a.exercises) ? a.exercises : [],
         };
         const r = await saveCardWithSafety(supabase, userId, card);
-        return r.status === "ok" ? { status: "ok" } : { status: "rejected", violations: r.violations };
+        if (r.status === "ok") { fireResolveDemo(r.card_id, r.exercises); return { status: "ok" }; }
+        return { status: "rejected", violations: r.violations };
       }
       // The model emits the FULL adapted list; if it omits it, keep the existing movements.
       const exercises = Array.isArray(a.exercises) && a.exercises.length
@@ -940,7 +1066,8 @@ async function runTool(supabase: Supa, userId: string, date: string, packet: any
         exercises,
       };
       const r = await saveCardWithSafety(supabase, userId, card);
-      return r.status === "ok" ? { status: "ok" } : { status: "rejected", violations: r.violations };
+      if (r.status === "ok") { fireResolveDemo(r.card_id, r.exercises); return { status: "ok" }; }
+      return { status: "rejected", violations: r.violations };
     }
     case "update_biomechanics": {
       const a = d.args ?? {};
@@ -981,6 +1108,40 @@ async function runTool(supabase: Supa, userId: string, date: string, packet: any
         source: "manual",
       }, { onConflict: "user_id,check_date" });
       return { status: "ok" };
+    }
+    case "remember": {
+      // T-FINAL: durable memory write (design §3). Dedupe + eviction live in
+      // _shared/memory_write.ts; a model-call failure inserts without dedupe
+      // (never lose a memory to a flaky call).
+      const a = d.args ?? {};
+      if (!a.content || !a.category) return { status: "noop" };
+      const r = await applyRemember(supabase, userId, {
+        category: String(a.category),
+        content: String(a.content),
+        salience: Number(a.salience ?? 3),
+      });
+      if (!r.ok) console.warn("[coach-chat] remember failed:", r.reason);
+      return { status: r.ok ? "ok" : "noop" };
+    }
+    case "revise_memory": {
+      // Packet memories carry an 8-char short id; resolve to the full uuid by
+      // prefix over this athlete's rows (≤40 by cap). Ambiguous/missing → noop.
+      const a = d.args ?? {};
+      const shortId = String(a.id ?? "").trim();
+      if (!shortId) return { status: "noop" };
+      const { data: rows } = await supabase
+        .from("agent_coach_memories")
+        .select("id")
+        .eq("user_id", userId);
+      const matches = (rows ?? []).filter((row: { id: string }) => String(row.id).startsWith(shortId));
+      if (matches.length !== 1) return { status: "noop" };
+      const r = await applyRevise(supabase, userId, {
+        id: matches[0].id,
+        content: typeof a.content === "string" && a.content.trim() !== "" ? a.content : undefined,
+        status: a.status === "archived" || a.status === "active" ? String(a.status) : undefined,
+      });
+      if (!r.ok) console.warn("[coach-chat] revise_memory failed:", r.reason);
+      return { status: r.ok ? "ok" : "noop" };
     }
     default:
       return { status: "noop" };

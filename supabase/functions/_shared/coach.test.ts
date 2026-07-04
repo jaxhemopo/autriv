@@ -1653,9 +1653,9 @@ Deno.test("assembleMemoriesBlock - valid rows return ranked + projected {categor
   ], "2026-07-02");
   // salience desc: m2 (5) > m1 (4) > m3 (3) — decay doesn't apply (all recent)
   assertEquals(out.length, 3);
-  assertEquals(out[0], { category: "preference", content: "hates burpees" });
-  assertEquals(out[1], { category: "schedule", content: "night shifts" });
-  assertEquals(out[2], { category: "equipment", content: "home gym in garage" });
+  assertEquals(out[0], { id: "m2", category: "preference", content: "hates burpees" });
+  assertEquals(out[1], { id: "m1", category: "schedule", content: "night shifts" });
+  assertEquals(out[2], { id: "m3", category: "equipment", content: "home gym in garage" });
 });
 
 Deno.test("assembleMemoriesBlock - read-time decay drops a stale high-salience row below a fresh medium one (design §3)", () => {
@@ -1725,15 +1725,16 @@ Deno.test("assembleMemoriesBlock - content is truncated to 200 chars per design 
   assertEquals(out[0].content.length, 200);
 });
 
-Deno.test("assembleMemoriesBlock - packet projection shape is {category, content} only (no id/salience/timestamps)", () => {
+Deno.test("assembleMemoriesBlock - packet projection shape is {id, category, content} only (no salience/timestamps)", () => {
   // Sanity: the ranker outputs MemoryRow (id, category, content, salience,
-  // status, last_affirmed_at) but the packet projection strips to the two
-  // fields the model sees — runtime metadata is wasted tokens.
+  // status, last_affirmed_at) but the packet projection strips to the three
+  // fields the model sees — a SHORT id (8 chars, for revise_memory) plus
+  // category + content. salience/timestamps are wasted tokens.
   const out = assembleMemoriesBlock([
-    { id: "m1", category: "schedule", content: "night shifts", salience: 5, status: "active", last_affirmed_at: "2026-07-01T00:00:00Z" },
+    { id: "0f9b2c1d-dead-beef-0000-000000000000", category: "schedule", content: "night shifts", salience: 5, status: "active", last_affirmed_at: "2026-07-01T00:00:00Z" },
   ], "2026-07-02");
-  assertEquals(out[0], { category: "schedule", content: "night shifts" });
-  assertEquals(Object.keys(out[0]).sort(), ["category", "content"]);
+  assertEquals(out[0], { id: "0f9b2c1d", category: "schedule", content: "night shifts" });
+  assertEquals(Object.keys(out[0]).sort(), ["category", "content", "id"]);
 });
 
 // -----------------------------------------------------------------------------

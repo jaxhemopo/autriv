@@ -95,5 +95,14 @@ ProfileScreen list item → screen reading `agent_coach_memories` (RLS handles s
 New `supabase/functions/memory-maintenance/index.ts` (build, don't deploy): invoked fire-and-forget with `{user_id, date}`; runs the T5 episode writer's lazy week/month rollover checks. This is the non-reserved host for episode writing — coach-chat wiring later just adds one fire-and-forget invoke.
 **Done when:** T5 module is the only logic (this is plumbing); dry-run mode; not deployed.
 
-### T-FINAL — coach-chat wiring (NOT YOURS)
+### T14 — onboarding step 7: conversational intake wiring
+The T8 extraction module (`_shared/intake.ts` + fixtures) needs its host + screen. New edge function `onboarding-intake` (pattern-copy memory-maintenance: POST `{user_id, text}`, service-role writes, 200-noop failures): runs the T8 extractor → writes `movement_dislikes`/`motivation_text`/`onboarding_tags` to `user_profiles`, injury mentions → `biomechanics_ledger`, everything else durable → `agent_coach_memories` with `source='onboarding'` via `applyRemember`. Then extend OnboardingScreen with the optional step 7 free-text turn ("anything you want me to know?" + Skip), calling the function fire-and-forget.
+**Done when:** function built (not deployed — flag for Jax), screen skippable, extractor fixture tests still green.
+
+### T15 — client polish: demo play icon + capped-state UI
+(a) Exercise rows render a play icon when the exercise entry has `video_link`; tap opens it; long-press → "Wrong video?" → `flag_exercise_demo` RPC (needs the catalog id — read `exercise_catalog` by normalized name, or skip flag UI if not found). (b) Coach chat handles the `capped: true` response shape: render the reply, keep the cards interactive, show the upgrade affordance for free tier.
+**Done when:** app boots; no-link and capped states degrade invisibly.
+
+### T-FINAL — coach-chat wiring (DONE 2026-07-03, strong-model session)
+Wired and committed: `remember`/`revise_memory` tools + runTool cases (short-id prefix resolution for revise), MEMORY-AWARE + REAR-VIEW prompt rules, action-enum + ACTIONS docs, tier budget gate (daily cap → templated reply with cards still rendering; monthly cap → degrade to gemini with no deepseek fallback), usage accumulator write-back, fire-and-forget invokes of memory-maintenance (per turn) and resolve-exercise-demo (per successful card save), memories packet block now carries 8-char ids. Prompt re-baselined: 67,891 chars / 16,973 tokens / MAX 18,700. **Deploy is Jax-gated — see docs/deploy-t-final.md. Do not deploy.** After Jax deploys and the harness is green, the five §5 pending scenarios from T10 go live (that's your cue to un-pend them).
 Wiring `remember`/`revise_memory` tools, the MEMORY/REAR-VIEW prompt sections, tier-budget enforcement, and the memory-maintenance invoke into `coach-chat/index.ts` is a supervised strong-model + Jax session working from `docs/coach-prompt-additions.md`. Do not pre-stage diffs for it; the file is under active edit by Jax and patches would rot. Your T9/T10/T12 outputs are its dependencies — flag in the changelog when all three are green.

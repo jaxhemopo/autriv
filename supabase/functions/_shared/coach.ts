@@ -148,7 +148,7 @@ export interface ContextPacket {
   // Three additive blocks. Every DB read is wrapped in a table-missing fallback
   // so the packet survives BEFORE the migration lands. When the new tables
   // don't exist yet, these default to [] / null and the prompt sees no change.
-  memories: { category: string; content: string }[];            // ≤12, tier 1
+  memories: { id: string; category: string; content: string }[];  // ≤12, tier 1 (short id for revise_memory)
   exercise_state: ExerciseStateRow[];                            // ≤12, tier 2
   last_week: EpisodeBlock | null;                                // tier 3
   last_month: EpisodeBlock | null;                               // tier 3
@@ -283,7 +283,7 @@ export function isMissingRelationError(err: unknown): boolean {
 export function assembleMemoriesBlock(
   rows: unknown,
   todayIso: string,
-): { category: string; content: string }[] {
+): { id: string; category: string; content: string }[] {
   if (!Array.isArray(rows)) return [];
   // rankMemoriesForPacket accepts unknown content but its type is MemoryRow[];
   // we cast through unknown because the DB row shape is wider (raw timestamp
@@ -772,7 +772,7 @@ export async function assembleContextPacket(
     .order("salience", { ascending: false })
     .order("last_affirmed_at", { ascending: false })
     .limit(MEMORY_PACKET_CAP * 2);
-  const memories: { category: string; content: string }[] =
+  const memories: { id: string; category: string; content: string }[] =
     memoriesRead.error
       ? (isMissingRelationError(memoriesRead.error)
           ? []

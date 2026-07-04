@@ -57,12 +57,18 @@ export function rankMemoriesForPacket(rows: MemoryRow[], todayIso: string): Memo
     .map((x) => x.r);
 }
 
-// Packet projection: category + content only. id/salience/timestamps are
-// runtime metadata — tokens the model doesn't need.
+// Packet projection: short id + category + content. The short id (first 8 hex
+// chars, ~2 tokens/row) lets the model reference a memory in revise_memory;
+// the runTool wiring resolves it back to the full uuid by prefix match.
+// salience/timestamps stay out — runtime metadata the model doesn't need.
 export function projectMemoriesForPacket(
   ranked: MemoryRow[],
-): { category: string; content: string }[] {
-  return ranked.map((r) => ({ category: r.category, content: r.content.slice(0, 200) }));
+): { id: string; category: string; content: string }[] {
+  return ranked.map((r) => ({
+    id: String(r.id).slice(0, 8),
+    category: r.category,
+    content: r.content.slice(0, 200),
+  }));
 }
 
 // Which existing row (if any) should be evicted to admit a new memory once the

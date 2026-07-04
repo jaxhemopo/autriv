@@ -120,18 +120,19 @@ const TOKENS_WORD_PROMPT   = approxTokensWordBased(PROMPT);
 const TOKENS_WORD_COMBINED = approxTokensWordBased(COMBINED);
 
 // Budget: 10% headroom on the chars/4 combined estimate.
-// 62,980 chars / 4 = 15,745 tokens baseline → 17,320 with 10% headroom.
-// Rounded to 17,300 for a clean round number.
-const MAX_PROMPT_TOKENS = 17_300;
+// 67,891 chars / 4 = 16,973 tokens baseline → 18,670 with 10% headroom.
+// Rounded to 18,700 for a clean round number.
+const MAX_PROMPT_TOKENS = 18_700;
 
 // Historical baselines — documented for future reference. Re-baselined
-// 2026-07-03 for the cycle-27–51 COACHING_RULES expansion (rules 1–5:
-// readiness scope widening, goal-logging phrasings, card lock-in on rejected
-// swaps, no-duplicate-actions, re-plan-only-corrected-call). Previous
-// baseline (B-020, cycle 37): chars 59,729 / tokens 14,933 / word 12,005.
-const BASELINE_COMBINED_CHARS  = 62_980;   // PROMPT (58,752) + RULES (4,227) + newline (1)
-const BASELINE_COMBINED_TOKENS = 15_745;   // chars/4 at 2026-07-03 re-baseline
-const BASELINE_WORD_TOKENS     = 12_634;   // words*1.3 at 2026-07-03 re-baseline
+// 2026-07-03 (second time) for the T-FINAL memory-map wiring: remember /
+// revise_memory action docs, MEMORY-AWARE + REAR-VIEW rules, extended
+// ATHLETE CONTEXT field list, plus Jax's post-cycle-51 rule refinements.
+// Previous baselines: 62,980 / 15,745 / 12,634 (2026-07-03 first);
+// 59,729 / 14,933 / 12,005 (B-020, cycle 37).
+const BASELINE_COMBINED_CHARS  = 67_891;   // PROMPT (61,461) + RULES (6,429) + newline (1)
+const BASELINE_COMBINED_TOKENS = 16_973;   // chars/4 at T-FINAL re-baseline
+const BASELINE_WORD_TOKENS     = 13_572;   // words*1.3 at T-FINAL re-baseline
 
 // -----------------------------------------------------------------------------
 // Tests
