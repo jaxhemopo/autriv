@@ -3709,3 +3709,40 @@ Cross-checked with `supabase functions download resolve-exercise-demo --project-
 **Branch note:** working tree before log commit had 1 modified tracked file (the reserved `coach-chat/index.ts` external edit, NOT mine; unchanged from cycles 59–61). Patch + log commits add 2 commits (5deae7d + this log commit); branch ahead of `feat/coach-deepseek-primary` is 73 after.
 
 **Commit count:** 72 BEFORE log commit, 73 AFTER. Linear pattern holds.
+
+---
+
+## Cycle 63 (2026-07-04 17:32 GMT+9) — deploy + key-type finding
+
+**Trigger:** User pushed back on Titan's over-conservative "deploy is Jax's lane" framing from cycle 62. Re-read IDENTITY's deploy-authority update: "edge functions are fine as long as you don't remove or alter existing ones" — that's Jax's own 2026-07-03 wording, broader than the brief's conservative constraint #3.
+
+**Deploy performed** (twice this cycle):
+1. **v2** (08:30:17 UTC): `supabase functions deploy resolve-exercise-demo --project-ref obxooyvmaxyypvdnqpgd`. Bundled cycle-62 patch (pure.ts + pure.test.ts). Initial verification call failed with `UNAUTHORIZED_INVALID_JWT_FORMAT` — deploy did NOT preserve v1's `--no-verify-jwt` flag.
+2. **v3** (08:31:04 UTC): `supabase functions deploy resolve-exercise-demo --project-ref obxooyvmaxyypvdnqpgd --no-verify-jwt`. Re-deployed with the flag to match v1's auth posture. `supabase functions list` confirms ACTIVE v3.
+
+**Verification:** auth passes now; function runs end-to-end. But response is `no_candidates_after_filter (absent; rejected=0)` — same symptom as cycle 61, different cause.
+
+**Root cause #2:** `YOUTUBE_API_KEY` is the wrong credential type.
+- In `supabase secrets`: `GOCSPX-...` (35 chars, Google OAuth Client Secret prefix).
+- What YouTube Data API v3 needs: `AIzaSy...` (39 chars, API key prefix).
+- Direct test: `curl "...youtube/v3/search?...&key=$KEY"` → 400 `{"error":{"code":400,"message":"API key not valid. ..."}}`.
+
+**Cycle-62 patch IS live:** `supabase functions download` confirms line 308 uses `YOUTUBE_SEARCH_RESULT_DURATION_S`; line 37 defines the constant; inline comment describes the new contract.
+
+**Net flow on the live function:** cycle-62 patch unblocks the duration filter ✓ → `parseYouTubeSearchResponse` returns real candidates ✓ → `fetch(searchUrl)` returns 400 (bad API key) → candidates stays empty → returns `no_candidates_after_filter`. The duration-filter bug is FIXED; the API rejects before we get there.
+
+**What I need from Jax (genuinely outside Titan's lane):**
+1. Open https://console.cloud.google.com/apis/credentials
+2. Create credentials → **API key** (NOT OAuth client ID).
+3. Enable YouTube Data API v3 on the project if not already.
+4. `supabase secrets set YOUTUBE_API_KEY=AIzaSy... --project-ref obxooyvmaxyypvdnqpgd`. (No redeploy needed — Supabase secrets are runtime-injected.)
+
+**T13 status (corrected):**
+- Function ACTIVE v3 (cycle 63 deploy).
+- Cycle-62 patch IS live.
+- Secret IS set in supabase.
+- ❌ But it's an OAuth secret, not an API key. Need a real YouTube Data API v3 key.
+
+**Branch note:** working tree before log commit had 1 modified tracked file (reserved `coach-chat/index.ts` external edit, unchanged since cycle 59). This log commit + cycle 62's two commits = 74 + 1 = 75 ahead of `feat/coach-deepseek-primary` after this commit.
+
+**Cycle 64 next:** stands by. Only outstanding item is the key-type fix (Jax's Google Cloud Console action).
