@@ -95,11 +95,11 @@ ProfileScreen list item → screen reading `agent_coach_memories` (RLS handles s
 New `supabase/functions/memory-maintenance/index.ts` (build, don't deploy): invoked fire-and-forget with `{user_id, date}`; runs the T5 episode writer's lazy week/month rollover checks. This is the non-reserved host for episode writing — coach-chat wiring later just adds one fire-and-forget invoke.
 **Done when:** T5 module is the only logic (this is plumbing); dry-run mode; not deployed.
 
-### T14 — onboarding step 7: conversational intake wiring
+### T14 — onboarding step 7: conversational intake wiring (DONE 2026-07-05, strong-model session — `579906a`; deploy is Jax-gated, see changelog)
 The T8 extraction module (`_shared/intake.ts` + fixtures) needs its host + screen. New edge function `onboarding-intake` (pattern-copy memory-maintenance: POST `{user_id, text}`, service-role writes, 200-noop failures): runs the T8 extractor → writes `movement_dislikes`/`motivation_text`/`onboarding_tags` to `user_profiles`, injury mentions → `biomechanics_ledger`, everything else durable → `agent_coach_memories` with `source='onboarding'` via `applyRemember`. Then extend OnboardingScreen with the optional step 7 free-text turn ("anything you want me to know?" + Skip), calling the function fire-and-forget.
 **Done when:** function built (not deployed — flag for Jax), screen skippable, extractor fixture tests still green.
 
-### T15 — client polish: demo play icon + capped-state UI
+### T15 — client polish: demo play icon + capped-state UI (DONE 2026-07-05, strong-model session — `afe8822`)
 (a) Exercise rows render a play icon when the exercise entry has `video_link`; tap opens it; long-press → "Wrong video?" → `flag_exercise_demo` RPC (needs the catalog id — read `exercise_catalog` by normalized name, or skip flag UI if not found). (b) Coach chat handles the `capped: true` response shape: render the reply, keep the cards interactive, show the upgrade affordance for free tier.
 **Done when:** app boots; no-link and capped states degrade invisibly.
 
