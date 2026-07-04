@@ -3644,3 +3644,41 @@ Cycle-52 cycle-52 cycle-52 cycle-52 cycle-52 cycle-52 cycle-52 cycle-52 cycle-52
 **Phase 2 T-FINAL prerequisites complete:** T9 (cycle 53 ✓) + T10 (cycle 54 ✓) + T12 (cycle 56 ✓) are all committed on `feat/memory-map`. T-FINAL can proceed when Jax is ready. T11 (ProfileScreen memories UI, cycle 55) is also done but was not a T-FINAL prerequisite per the brief.
 
 **Engineering log parity restored (cycle 56):** both `docs/agent-changelog.md` and `autriv-improvement/ENGINEERING_LOG.md` updated.
+
+---
+
+## Cycle 61 (2026-07-04 17:21 GMT+9) — discovery (user-driven)
+
+**Trigger:** User ping confirming `YOUTUBE_API_KEY` Supabase secret is now set.
+
+**Verification:**
+- `supabase secrets list --project-ref obxooyvmaxyypvdnqpgd` → `YOUTUBE_API_KEY` present (digest `f940ac3a91d999aeba02b701fde556aa211842603885cade0509a7c2ad5aef6e`).
+- `supabase functions list` → `resolve-exercise-demo` ACTIVE v1, deployed 2026-07-03 14:51:45 UTC.
+- Live dry-run POST → reached Stage 3 YouTube fetch, no `no_api_key` warning. **Secret is visible to the function at runtime.**
+
+**Bug found in deployed v1 — every Stage 3 lookup silently fails:**
+```
+{"action":"fetch_new","reason":"no_candidates_after_filter (absent; rejected=0)"}
+```
+
+Two-file root cause:
+1. `supabase/functions/resolve-exercise-demo/pure.ts:300` — `parseYouTubeSearchResponse` hardcodes `duration_s: 0` (search endpoint doesn't return duration; only `videos` endpoint does; documented inline).
+2. `supabase/functions/_shared/demo_match.ts:62–72` — `filterVideoCandidates` requires `duration_s >= 20s` AND `duration_s <= 360s`. All search-derived candidates fail the floor check.
+
+Net: every YouTube search result is rejected before Flash-Lite's pick. No exercise will get an auto-resolved YouTube URL until fixed.
+
+Cross-checked with `supabase functions download resolve-exercise-demo --project-ref obxooyvmaxyypvdnqpgd` → deployed v1 is byte-identical to committed `28de747` (T4 build commit). Bug is in the committed code, not deployment drift.
+
+**API filter redundancy:** `buildYouTubeSearchUrl` (pure.ts:264) already sets `videoDuration=short` (< 4 min) on the URL. The local 20s–360s filter is redundant on the upper bound for fresh search results; only catches lower bound (< 20s shorts) that API doesn't reject.
+
+**Constraint status — Titan stops here:** `_shared/demo_match.ts` is **reserved per Titan brief hard constraint #4**. Per the brief: "import them, test them, report bugs in the changelog, but don't change them." This cycle reports and stops.
+
+**Impact:** zero card-correctness impact (fire-and-forget per T4 brief — "the card never depends on this"). Purely a demo-link quality gap. Not an Odie escalation candidate (no safety relevance, no card impact, single deterministic failure mode).
+
+**T13 status correction:** T12 close-out entry said "T13 next (Jax action) … No further Titan work needed" once `YOUTUBE_API_KEY` was set. That was correct at write-time but is now stale. **T13 gating is met** (function ACTIVE v1, secret visible at runtime). The deploy action is functionally complete. The duration-filter bug is a separate engineering ticket depending on resolved-file constraint (or doing the fix in a non-reserved file like pure.ts — see Option B).
+
+**Recommended fix (Option B, Titan-lane-safe):** edit `parseYouTubeSearchResponse` (pure.ts:300, NOT reserved) to set `duration_s: 240` (or any [20, 240] value). Passes the local filter since the API filter already enforced < 4 min. Smallest diff, single non-reserved file, no reserved-file touch, no new API hit.
+
+**What this cycle did:** verified secret + deploy state via `supabase secrets list`, `supabase functions list`, and a live dry-run POST; identified root cause via code grep; cross-checked deployed code with `supabase functions download` (no deployment drift); appended matching entries to `docs/agent-changelog.md` and `autriv-improvement/ENGINEERING_LOG.md`; committed. **Did NOT:** edit any reserved file (constraint #4); run the Deno test suite (no code change); deploy anything (T13 v1 already deployed; no in-place modification per constraint #3); send a Telegram notification (no escalation-worthy signal per cycle-12 standing-down policy).
+
+**Branch note:** working tree before commit had 1 modified tracked file (reserved `coach-chat/index.ts`, NOT mine — see cycle 59 entry; SHA-256 `f90b552a4cdc25d1d7119378029ec757855c891621002e7bdcb8407ea30985b9`, mtime `Jul 4 09:24:29 2026`, size 91579 bytes, unchanged from cycle 59). This commit only touches the two log files.

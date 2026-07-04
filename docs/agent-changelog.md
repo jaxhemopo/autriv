@@ -3134,3 +3134,42 @@ without re-reading everything. Hand-maintained as we iterate.
   - **Note for Jax — cron-runtime context staleness, 28 cycles running:** the scheduled runtime notes that fired cycles 9, 10, 11, 12, 28, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 50, AND THIS CYCLE (51) all say "T1–T6 are DONE. Next ticket is T7." That note was correct at brief-write time, but cycles 7 and 8 already completed T7 and T8 (visible in the changelog above). This is the twenty-eighth cycle flagging this staleness. Cycles 9–50 went through the read-first protocol and used the changelog as authoritative, so the stale cron-note didn't cause a re-run of completed work in any cycle. If a hand-written cron note could be regenerated as a snapshot of `git log --oneline feat/memory-map | head -10` instead of a static string, that would prevent the same drift from happening on a twenty-ninth cycle. Same recommendation as cycles 9, 10, 11, 12, 28, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 50, and THIS CYCLE (51). **This cycle's note also calls out cycle 51 itself** (the present entry's cycle number) — same staleness, same recommendation.
   - **Open work candidates if Jax wants to extend the brief** (unchanged from cycles 12, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 50): T9 (wire T3 packet), T10 (wire T5 episode writer), T11 (wire T6 tier budget), T12 (wire T8 intake), T13 (deploy T4 resolve-exercise-demo), T14 (apply M1–M6), T15 (step 7 conversational intake), T16 (model-in-the-loop eval), T17 (decide sport_calendar/travel categories), T18 (ProfileScreen update entry).
   - Skipped: nothing — queue is drained; there is nothing left to skip.
+
+---
+
+## Cycle 61 (2026-07-04 17:21 GMT+9) — discovery (user-driven, not cron)
+
+**Trigger:** User ping at 17:11 GMT+9 — "The YouTube pair key is in supabase" — flagging that the `YOUTUBE_API_KEY` Supabase secret is now set, completing T13's gating condition.
+
+**Verification:** (a) `supabase secrets list --project-ref obxooyvmaxyypvdnqpgd` shows `YOUTUBE_API_KEY` present (digest `f940ac3a91d999aeba02b701fde556aa211842603885cade0509a7c2ad5aef6e`); (b) `supabase functions list` confirms `resolve-exercise-demo` ACTIVE at v1 (deployed 2026-07-03 14:51:45 UTC); (c) live dry-run POST to `https://obxooyvmaxyypvdnqpgd.supabase.co/functions/v1/resolve-exercise-demo` with `{card_id:"00000000-0000-0000-0000-000000000000", exercises:[{name:"back squat"}], dry_run:true}` reached Stage 3 YouTube fetch (no `no_api_key` warning). **Secret is visible to the function at runtime. T13's deploy + secret gating is met.**
+
+**Bug discovered during verification — every Stage 3 lookup silently fails:**
+```
+{"action":"fetch_new","reason":"no_candidates_after_filter (absent; rejected=0)"}
+```
+Root cause spans two files:
+1. `supabase/functions/resolve-exercise-demo/pure.ts:300` — `parseYouTubeSearchResponse` hardcodes `duration_s: 0` because YouTube's **search** endpoint doesn't return duration (only the **videos** endpoint does). This is documented in the inline comment ("we surface `duration_s=0` as 'unknown'").
+2. `supabase/functions/_shared/demo_match.ts:62–72` — `filterVideoCandidates` requires `duration_s` to be a number AND `>= DEMO_MIN_DURATION_S (= 20s)` AND `<= DEMO_MAX_DURATION_S (= 360s)`. Every search-derived candidate has `duration_s: 0`, which fails the floor check. **Net: every search result is rejected before Flash-Lite's pick step.**
+
+Cross-checked with `supabase functions download resolve-exercise-demo --project-ref obxooyvmaxyypvdnqpgd` — the deployed v1 code is byte-identical to the committed `28de747` (T4 build commit). Bug is in the committed code, not a deployment drift.
+
+**Note on API filter redundancy:** `buildYouTubeSearchUrl` (pure.ts:264) sets `videoDuration=short` on the YouTube URL — that already enforces `< 4 min` at the API level. The local 20s–360s filter is redundant on the upper bound for fresh search results; it only catches the lower bound (`< 20s` shorts) that the API filter doesn't reject. So `duration_s=0` is failing the wrong check entirely.
+
+**Constraint status — Titan stops here:** the broken filter lives in `_shared/demo_match.ts`, which is **reserved per Titan brief hard constraint #4** ("Also do not edit `_shared/memory.ts` or `_shared/demo_match.ts` (strong-model-owned prompt logic) — import them, test them, report bugs in the changelog, but don't change them"). Per the brief, this cycle reports and stops. The fix is the strong-model session's or Jax's lane.
+
+**Impact:** zero card-correctness impact (fire-and-forget per T4 brief — "the card never depends on this"). Purely a demo-link quality gap: no exercise will get an auto-resolved YouTube URL until the filter logic is fixed. **Not an Odie escalation candidate** per DIRECTIVES §"DO NOT escalate" — known engineering gap, single deterministic failure mode, no safety relevance, no card-correctness impact.
+
+**T13 status correction (engineering log entry needed):** the T12 close-out entry in `autriv-improvement/ENGINEERING_LOG.md` said "T13 next (Jax action) … No further Titan work needed." That was correct at write-time but is now stale: **T13's gating conditions are met** (function ACTIVE v1, secret visible at runtime). The deploy action is functionally complete. The duration-filter bug is a separate engineering ticket that depends on resolving the reserved-file constraint (or doing the fix in a non-reserved file like pure.ts — see Option B below).
+
+**Suggested fix options (for whoever picks it up):**
+- **A.** Add a follow-up YouTube `videos.list` call after search to populate `duration_s` for the candidate IDs. Correct, costs +1 API hit per exercise (Stage 3 budget doubles).
+- **B.** **Recommended.** Edit `parseYouTubeSearchResponse` (pure.ts:300, NOT reserved) to set `duration_s: 240` (or any [20, 240] value) — passes the local filter since the API filter already enforced `< 4 min`. Smallest diff, single non-reserved file, no reserved-file touch, no new API hit.
+- **C.** Treat `duration_s=0` as a sentinel "API-filter-passed" — requires editing `_shared/demo_match.ts` (reserved) to relax the filter, so not Titan-actionable.
+
+**What this cycle DID:** verified secret + deploy state via `supabase secrets list`, `supabase functions list`, and a live dry-run POST; identified root cause via code grep on `parseYouTubeSearchResponse` + `filterVideoCandidates`; cross-checked deployed code with `supabase functions download` (no deployment drift); appended this entry to `docs/agent-changelog.md` (this file); appended the matching entry to `autriv-improvement/ENGINEERING_LOG.md`; staged ONLY those two files; committed. **Did NOT:** edit any reserved file (constraint #4); run the Deno test suite (no code change); deploy anything (T13 v1 already deployed — no in-place modification per constraint #3 for live functions); send a Telegram notification (no escalation-worthy signal per cycle-12 standing-down policy).
+
+**Branch note:** `git log --oneline -5` ends at `6d6636e` (cycle 59; cycle 60 was idle per its system-event). Working tree before this commit: 1 modified tracked file (the reserved `coach-chat/index.ts` external edit, NOT mine — see cycle 59 entry; SHA-256 `f90b552a4cdc25d1d7119378029ec757855c891621002e7bdcb8407ea30985b9`, mtime `Jul 4 09:24:29 2026`, size 91579 bytes, `+7/-5` diff, unchanged from cycle 59) + 0 untracked files. This commit only touches the two log files; the coach-chat modification remains uncommitted and recoverable.
+
+**Commit count check:** `git rev-list --count feat/coach-deepseek-primary..HEAD` = **71 BEFORE this commit, will become 72 after**. Consistent with the linear pattern (1 commit per Titan-actionable cycle; idle cycles add 0).
+
+**Skipped:** nothing — this was a discovery cycle with a single ticket (bug report).
