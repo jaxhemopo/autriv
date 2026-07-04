@@ -3263,3 +3263,46 @@ Cross-checked with `supabase functions download resolve-exercise-demo --project-
 **Cycle 64 next:** stands by. The only outstanding item is the key-type fix, which requires Jax's Google Cloud Console action. Titan will not pre-emptively provision or guess an API key — that's a credential authority question, not a Titan question.
 
 **Skipped:** nothing — single-ticket deploy + diagnosis cycle.
+
+---
+
+## Cycle 65 (2026-07-04 19:51 GMT+9) — T13 verified landed (user-driven)
+
+**Trigger:** User ping "so what do you need from us now??" after 4 cron-fired idle cycles (18:12 / 18:41 / 19:12 / 19:42) all sent the same "standing by" status. Re-checked `supabase secrets list` before answering: `YOUTUBE_API_KEY` digest changed from `f940ac3a…` (cycle 63, OAuth secret) to `6256dcbd83f7445f1e73ab86bcef3fff8497d225b8cce94f5ed60b54458f6d36` (new, valid). User had set the right key during the idle window without saying so.
+
+**Live verification — three dry-run calls to `resolve-exercise-demo` v3:**
+
+| Exercise | Result | videoUrl |
+|---|---|---|
+| `back squat` | `resolved (absent)`, candidates=5, rejected=0 | `https://www.youtube.com/watch?v=AIZ8q1qruKw` |
+| `incline db press` | `resolved (absent)`, candidates=5, rejected=0 | `https://www.youtube.com/watch?v=5orOHJL2qS4` |
+| `goblet squat` | `resolved (absent)`, candidates=5, rejected=0 | `https://www.youtube.com/watch?v=lRYBbchqxtI` |
+
+All three video IDs are valid 11-char YouTube IDs. The full Stage-3 pipeline works end-to-end:
+1. `buildYouTubeSearchUrl` → URL with `?key=<new AIzaSy… key>`, `videoDuration=short`, `videoEmbeddable=true`
+2. `fetch(searchUrl)` → YouTube Data API v3 returns 5 candidates (200 OK)
+3. `parseYouTubeSearchResponse` → all 5 normalised with `duration_s = YOUTUBE_SEARCH_RESULT_DURATION_S (240)` (cycle-62 patch)
+4. `filterVideoCandidates` (reserved `_shared/demo_match.ts`) → all 5 pass the 20–360 s floor/ceiling check
+5. Flash-Lite picks a winner (`gemini-2.5-flash-lite`)
+6. `demoUrlFor(videoId)` → canonical `https://www.youtube.com/watch?v=<11-char-id>`
+7. `dry_run=true` → no DB writes; decision record returned with `videoUrl`
+
+**T13 status — DONE.** `resolve-exercise-demo` ACTIVE v3 (deployed 2026-07-04 08:31:04 UTC, `--no-verify-jwt` preserved). Cycle-62 patch live. Real YouTube Data API v3 key set. End-to-end pipeline produces real video URLs for new exercises.
+
+**Note for Jax — cron noise acknowledgment (cycles 18:12 / 18:41 / 19:12 / 19:42):** the 4 idle cycles during the key-provisioning window were cron-fired (per the opencron job registered for Titan), not manual sends. Each one sent the same ~500-word "standing by" status to your Telegram. That's a lot of noise for a queue-drained state. **Recommendation for the openclaw cron pattern:** when the queue drains and Titan is purely awaiting external input (e.g., credentials), silence the cron until the next user ping or until a new ticket lands. The current "every 30 min cron-fired cycle" pattern is right for active work but wrong for wait states. This is a self-criticism — I should have either disabled the cron or sent a one-liner acknowledgment instead of the full status report.
+
+**What this cycle DID:** checked `supabase secrets list` (saw the new digest), ran 3 live dry-run POSTs to `https://obxooyvmaxyypvdnqpgd.supabase.co/functions/v1/resolve-exercise-demo`, parsed the JSON responses, validated the 11-char YouTube video ID format on all three results, appended this entry to `docs/agent-changelog.md` + matching entry to `autriv-improvement/ENGINEERING_LOG.md`, committing.
+
+**What this cycle DID NOT do:** (a) edit any reserved file (constraint #4); (b) apply migrations (constraint #2); (c) deploy anything (v3 is live and working); (d) touch `coach-chat/index.ts` (still at SHA `f90b552a4cdc25d1...`, unchanged from cycles 59–64); (e) re-run the test suite (no code change since cycle 62's 87/87 pure suite); (f) modify the cron pattern itself — that requires a config change outside Titan's lane.
+
+**Phase-2 brief queue status:** T1–T12 + T13 all DONE. T-FINAL still "NOT YOURS" (supervised strong-model + Jax session; gated on the cycle-27 4-option decision). T15–T18 still no detailed brief entries.
+
+**Branch note:** `git log --oneline -5` ends at `8a0d35b` (cycle 63). Working tree before log commit: 1 modified tracked file (the reserved `coach-chat/index.ts` external edit, NOT mine — unchanged since cycle 59; SHA-256 `f90b552a4cdc25d1d7119378029ec757855c891621002e7bdcb8407ea30985b9`, mtime `Jul 4 09:24:29 2026`, size 91579 bytes, +7/-5 diff).
+
+**Commit count check:** `git rev-list --count feat/coach-deepseek-primary..HEAD` = **75 BEFORE log commit, will become 76 after**.
+
+**Standing by for:** (a) the cycle-27 4-option decision (commit + bump baseline / revert / sign-off handoff / unblock T9+ brief); (b) T-FINAL taking the wiring work; (c) T15–T18 detailed brief entries; (d) next user ping. **No further Titan work on T13.** No further Titan work on `resolve-exercise-demo` unless the strong-model session finds a deeper issue during T-FINAL.
+
+**Cycle 66 next:** stands by.
+
+**Skipped:** nothing — single-ticket verification cycle.

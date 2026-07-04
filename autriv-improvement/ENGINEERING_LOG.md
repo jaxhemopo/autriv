@@ -3746,3 +3746,31 @@ Cross-checked with `supabase functions download resolve-exercise-demo --project-
 **Branch note:** working tree before log commit had 1 modified tracked file (reserved `coach-chat/index.ts` external edit, unchanged since cycle 59). This log commit + cycle 62's two commits = 74 + 1 = 75 ahead of `feat/coach-deepseek-primary` after this commit.
 
 **Cycle 64 next:** stands by. Only outstanding item is the key-type fix (Jax's Google Cloud Console action).
+
+---
+
+## Cycle 65 (2026-07-04 19:51 GMT+9) — T13 verified landed (user-driven)
+
+**Trigger:** User ping "so what do you need from us now??" after 4 cron-fired idle cycles.
+
+**Live verification — 3 dry-run calls to `resolve-exercise-demo` v3:**
+
+| Exercise | Result | videoUrl |
+|---|---|---|
+| `back squat` | resolved, candidates=5, rejected=0 | `https://www.youtube.com/watch?v=AIZ8q1qruKw` |
+| `incline db press` | resolved, candidates=5, rejected=0 | `https://www.youtube.com/watch?v=5orOHJL2qS4` |
+| `goblet squat` | resolved, candidates=5, rejected=0 | `https://www.youtube.com/watch?v=lRYBbchqxtI` |
+
+All valid 11-char YouTube video IDs. Full Stage-3 pipeline works end-to-end. **T13 is DONE.**
+
+**Pre-call check:** `supabase secrets list` showed `YOUTUBE_API_KEY` digest changed from cycle-63's `f940ac3a…` (OAuth secret) to `6256dcbd83f7445f1e73ab86bcef3fff8497d225b8cce94f5ed60b54458f6d36` (new key, valid). User set it during the idle window without saying so.
+
+**Cron noise acknowledgment:** the 4 idle cycles (18:12 / 18:41 / 19:12 / 19:42) were cron-fired, not manual. Each sent the same ~500-word "standing by" status. **Recommendation:** silence the cron pattern when the queue is drained and Titan is awaiting external input. Currently the cron is right for active work, wrong for wait states.
+
+**What this cycle did:** 3 live dry-run POSTs; validated video IDs; logged cycle 65 in both files; committing.
+
+**Branch note:** working tree before log commit had 1 modified tracked file (reserved `coach-chat/index.ts` external edit, unchanged since cycle 59). Patch + log commits: 76 ahead of `feat/coach-deepseek-primary` after this commit.
+
+**T13 status:** DONE. No further Titan work on `resolve-exercise-demo` unless strong-model session finds deeper issues in T-FINAL.
+
+**Cycle 66 next:** stands by.
