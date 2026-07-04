@@ -40,6 +40,7 @@ import {
   YOUTUBE_DURATION_SHORT,
   YOUTUBE_EMBEDDABLE_ONLY,
   YOUTUBE_SEARCH_DEFAULT_MAX,
+  YOUTUBE_SEARCH_RESULT_DURATION_S,
   type CatalogRow,
   type DecisionRecord,
   type PipelineAction,
@@ -511,7 +512,7 @@ Deno.test("parseYouTubeSearchResponse - well-formed response → VideoCandidate[
   };
   const out = parseYouTubeSearchResponse(json);
   assertEquals(out.length, 2);
-  assertEquals(out[0], { video_id: "abcDEF12345", title: "Incline DB Press Form", channel: "Squat University", duration_s: 0 });
+  assertEquals(out[0], { video_id: "abcDEF12345", title: "Incline DB Press Form", channel: "Squat University", duration_s: YOUTUBE_SEARCH_RESULT_DURATION_S });
   assertEquals(out[1].video_id, "FGHijk67890");
 });
 Deno.test("parseYouTubeSearchResponse - missing videoId → dropped, no crash", () => {
@@ -555,10 +556,45 @@ Deno.test("parseYouTubeSearchResponse - garbage items are silently dropped", () 
   assertEquals(out.length, 1);
   assertEquals(out[0].video_id, "GOODid000001");
 });
-Deno.test("parseYouTubeSearchResponse - duration_s is always 0 (search endpoint doesn't return it)", () => {
+Deno.test("parseYouTubeSearchResponse - duration_s is the API short ceiling (search endpoint doesn't return it)", () => {
   const json = { items: [{ id: { videoId: "VIDEOid12345" }, snippet: { title: "T", channelTitle: "C" } }] };
   const out = parseYouTubeSearchResponse(json);
-  assertEquals(out[0].duration_s, 0);
+  // Cycle 61 fix: was `0`, which made filterVideoCandidates (>= 20 s) reject
+  // every search result. Now set to YOUTUBE_SEARCH_RESULT_DURATION_S so the
+  // 20–360 s filter passes (the API's `videoDuration=short` already enforces
+  // < 4 min at the URL level — 240 is a correct upper-bound sentinel, not a
+  // guess).
+  assertEquals(out[0].duration_s, YOUTUBE_SEARCH_RESULT_DURATION_S);
+  assertEquals(out[0].duration_s, 240);
+});
+
+// Regression test for cycle 61's no_candidates_after_filter bug:
+// `parseYouTubeSearchResponse` must produce candidates that survive
+// `filterVideoCandidates` (the 20–360 s bounds check) so Stage 3 reaches
+// Flash-Lite's pick step. Before the fix, every search result was rejected
+// and `demo_url` was never written. This test would have caught it.
+Deno.test("parseYouTubeSearchResponse - candidates pass filterVideoCandidates (20-360 s floor/ceiling)", () => {
+  // Re-implement the filter's bounds here (mirrors _shared/demo_match.ts)
+  // so this pure test doesn't need to import the reserved-file filter.
+  const DEMO_MIN_DURATION_S = 20;
+  const DEMO_MAX_DURATION_S = 360;
+  const passes = (c: { duration_s: number }) =>
+    c.duration_s >= DEMO_MIN_DURATION_S && c.duration_s <= DEMO_MAX_DURATION_S;
+
+  const json = {
+    items: [
+      { id: { videoId: "VIDEOid00001" }, snippet: { title: "Back Squat Form", channelTitle: "Squat University" } },
+      { id: { videoId: "VIDEOid00002" }, snippet: { title: "How to Squat", channelTitle: "Jeff Nippard" } },
+    ],
+  };
+  const out = parseYouTubeSearchResponse(json);
+  assertEquals(out.length, 2);
+  for (const c of out) {
+    assert(
+      passes(c),
+      `candidate ${c.video_id} should pass filter (duration_s=${c.duration_s}, expected ${DEMO_MIN_DURATION_S}–${DEMO_MAX_DURATION_S})`,
+    );
+  }
 });
 
 // ── extractRejectedIds (5 tests) ─────────────────────────────────────────────

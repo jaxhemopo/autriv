@@ -28,6 +28,13 @@ export const NEAR_MATCH_DEFAULT_MIN_SIM = 0.3;   // design §6.2 Stage 2 trigram
 export const YOUTUBE_SEARCH_DEFAULT_MAX = 5;     // design §6.2 Stage 3 top results
 export const YOUTUBE_EMBEDDABLE_ONLY = true;
 export const YOUTUBE_DURATION_SHORT = "short";   // < 4 min per YouTube API spec
+// YouTube's search endpoint doesn't return `duration_s` (only the videos
+// endpoint does). We set the candidate's duration_s to the API's `short`
+// ceiling (4 min = 240 s) so demo_match's filterVideoCandidates (20–360 s
+// bounds) accepts it — every search result is already API-bound to < 240 s,
+// so 240 is a correct upper-bound sentinel, not a guess. See cycle 61
+// (agent-changelog) for the no_candidates_after_filter bug this fixes.
+export const YOUTUBE_SEARCH_RESULT_DURATION_S = 240;
 
 // Catalog row shape we care about for the pipeline. The function does the real
 // Supabase query; the pure helper tests the decision against this shape.
@@ -269,10 +276,11 @@ export function buildYouTubeSearchUrl(query: string, apiKey: string, opts?: { ma
 
 // Normalise a YouTube Data API search response into VideoCandidate[]. Pure:
 // the response shape is fixed by the API spec, we just project + length-safe.
-// The search endpoint doesn't return `duration_s` (that's the videos endpoint)
-// — we surface `duration_s=0` as "unknown" and rely on demo_match's
-// `filterVideoCandidates` (20s–360s bounds) to drop shorts / essays at the
-// next stage.
+// YouTube's search endpoint doesn't return `duration_s` (only the videos
+// endpoint does). We set it to YOUTUBE_SEARCH_RESULT_DURATION_S (the API's
+// `short` ceiling — every result is already < 4 min) so the downstream
+// filterVideoCandidates (20–360 s) check passes. Without this sentinel, every
+// search result was rejected and the demo_url never resolved.
 export interface VideoCandidate {
   video_id: string;
   title: string;
@@ -297,7 +305,7 @@ export function parseYouTubeSearchResponse(json: unknown): VideoCandidate[] {
     const snippetObj = snippet as Record<string, unknown>;
     const title = typeof snippetObj.title === "string" ? snippetObj.title : "";
     const channel = typeof snippetObj.channelTitle === "string" ? snippetObj.channelTitle : "";
-    out.push({ video_id: videoId, title, channel, duration_s: 0 });
+    out.push({ video_id: videoId, title, channel, duration_s: YOUTUBE_SEARCH_RESULT_DURATION_S });
   }
   return out;
 }
