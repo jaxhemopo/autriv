@@ -3,6 +3,46 @@
 Newest first. Per-cycle log of Titan's memory-map implementation work. Each entry
 covers: what was done, decisions made, trade-offs, and what to pick up next cycle.
 
+
+---
+
+## Cycle 58 — 2026-07-04 (Saturday, Asia/Tokyo, ~03:50 JST cron fire)
+
+**Branch:** `feat/memory-map`. **Time:** 2026-07-04 (Saturday) ~03:50 JST (Asia/Tokyo cron fire). Commit `806569b` was the 70th commit ahead of `feat/coach-deepseek-primary`. **Observation-only cycle:** no Titan code change (Phase 2 queue drained on Titan's side: T1–T8 + T9–T12 all green; T13 deploy is a Jax action gated on `YOUTUBE_API_KEY`; T15–T18 have no detailed brief entries; T-FINAL is "NOT YOURS"). **Cycle-32 SHA-capture discipline detected a NEW external edit to reserved `coach-chat/index.ts`:**
+
+- **OLD SHA-256 (cycle-57):** `b63c2c412fbaec59867de9b457e09833379aa98722883b72550f0d0ad326c88c`, mtime `Jul 4 00:27:43 2026`.
+- **NEW SHA-256 (cycle-58):** `d181a3430d1c8539aa2a72d12fb617c54899afe72d0b8d90c009a52530b9d49f`, mtime **`Jul 4 03:38:14 2026`**, file size 91,579 bytes, `git diff --stat` = `1 file changed, 7 insertions(+), 5 deletions(-)` (12 lines).
+- **Content character:** substantive expansion of COACHING_RULES — added peer-program mirroring examples to rule 2 (GOAL LOGGING) including `"I want to join her/him/them"`, `"let's do 75 Hard / 75 Soft / Sof"`, `"update my plan to match"`, `"align my plan to theirs"`, `"count me in for the challenge"`, `"[Name] is starting X — I want to do it too"`, `"let's match their program"` + extended rule-2 closing with peer-program framing.
+- **Token delta:** +1,169 tokens (16,914 − 15,745). Single-edit growth ~3.2× larger than all previous external edits combined.
+- **HEAD: 70 vs working-tree 70+1 = 71.** Tree at HEAD remains the cycle-57-clean baseline (`da12209`); the new edit is working-tree only.
+- **Test state this cycle:** **`849 passed | 2 failed | 5 ignored`** (581ms with `--no-check`). The +1 failure vs cycle 57 was a NEW one: `prompt budget: budget headroom is sufficient for typical section additions` at `prompt_budget.test.ts:192:6` — `headroom = 386 tokens, expected ≥1,000`.
+- **Cycle close:** docs-only commit (`changelog append`, no engineering-log update per cycle-58 self-discipline, restored in cycle 59). Hard constraints all met (branch ✓, no migrations ✓, no deploys ✓, reserved files untouched ✓ — modification unchanged by Titan).
+
+## Cycle 59 — 2026-07-04 (Saturday, Asia/Tokyo, 09:40 JST cron fire)
+
+**Branch:** `feat/memory-map`. **Time:** 2026-07-04 (Saturday) ~09:40 JST (Asia/Tokyo cron fire; will commit ~10:10 JST). **Observation-only cycle:** no Titan code change (Phase 2 queue remains drained; T13 deploy is a Jax action; T15–T18 deferred; T-FINAL is "NOT YOURS"). **Cycle-32 SHA-capture discipline detected a SECOND CONSECUTIVE external edit to reserved `coach-chat/index.ts` — same 12-line diff shape as cycle 58 but content is DIFFERENT (refinement + examples vs extension):**
+
+- **OLD SHA-256 (cycle-58):** `d181a3430d1c8539aa2a72d12fb617c54899afe72d0b8d90c009a52530b9d49f`, mtime `Jul 4 03:38:14 2026`, file size 91,579 bytes.
+- **NEW SHA-256 (cycle-59):** **`f90b552a4cdc25d1d7119378029ec757855c891621002e7bdcb8407ea30985b9`**, mtime **`Jul 4 09:24:29 2026`**, file size 91,579 bytes (same as cycle 58 — coincidence), `git diff --stat` = `1 file changed, 7 insertions(+), 5 deletions(-)` (12 lines, same line shape as cycle 58 but bytes are different).
+- **Content character (cycle 58 → cycle 59 delta, from `git diff HEAD -- supabase/functions/coach-chat/index.ts`):** refinement-with-examples rather than extension:
+  - **Rule 1 (READINESS LOGGING):** added `"core weakness"` to acute symptoms; split "Action ordering" sentence into its own bullet; added explicit "CANNOT-FOLD RULE" co-fire mandate for update_biomechanics + log_readiness on acute symptoms.
+  - **Rule 2 (GOAL LOGGING):** same peer-program mirroring examples as cycle 58 (unchanged); rewound the prior-cycle closing sentence into a consolidated peer-program-framing closing.
+  - **Rule 3 (CARD LOCK-IN):** added "REQUIRES adapt_card even when edit_exercise is also used" qualifier + clarification sentence + back-squat-vs-front-squat EXAMPLE.
+  - **Rule 4 (NO DUPLICATE ACTIONS):** added "multiple symptoms" to consolidation list + pelvic-floor + constipation/bloating EXAMPLE.
+  - **Rule 5 (RE-PLAN EXECUTION):** substantive rewrite — changed `ONLY output the corrected tool call` to `output ONLY the corrected version of THAT specific failed action`; added `— even if it would be harmless —` qualifier; added `edit_exercise` to not-re-emit examples; added long justification sentence + explicit EXAMPLE.
+- **Token delta:** **−618 tokens** (16,914 → 16,296). The prompt SHRANK even though the diff stat is +7/-5 lines. This is consistent with adding structured examples + splitting rule 1's trailing inline prose into a separate bullet — more chars-efficient than cycle 58's prose-verbose form.
+- **HEAD: 70 vs working-tree 70+1 = 71** (cycle 58 was the 70th; cycle 59 will be the 71st).
+- **Test state this cycle:** **`850 passed | 1 failed | 5 ignored`** (568ms with `--no-check`).
+  - **+1 passed vs cycle 58's 849**: line-192 headroom test FLIPPED FROM FAIL TO PASS (headroom 386 → 1,004, ≥1,000 floor satisfied by 4 tokens).
+  - **−1 failure vs cycle 58's 2**: same flip.
+  - **5 ignored unchanged**: T10 pending §5 scenarios.
+  - **1 remaining failure:** line-162 baseline-stability test (`16_296 ≠ 15_745`), cycle-27 escalation symptom, unchanged by this edit.
+- **First-ever test-state improvement from an external edit** since the cycle-27 escalation began (cycle 32, 41, 46, 54, 58 all tripped MORE failures than they fixed; cycle 59 NET-IMPROVES by 1 failure). The new MAX gate state (headroom 1,004 ≥ 1,000) is healthier than cycle-58's 386.
+- **Recommended resolution** (vs cycle-58's simpler recommendation): **single bump of `BASELINE_COMBINED_TOKENS` 15,745 → 16,296** + matching `BASELINE_COMBINED_CHARS` and `BASELINE_WORD_TOKENS` constants (per the `d375646` re-baseline pattern); MAX_PROMPT_TOKENS=17,300 stays unchanged. Cycle-58's "bump MAX to ≥17,914" recommendation is now OVERSHOT — current headroom of 1,004 already passes the 1,000 floor.
+- **Cycle close:** docs-only commit (changelog + this engineering log entry). Hard constraints all met (branch ✓, no migrations ✓, no deploys ✓, reserved files untouched ✓ — modification unchanged by Titan).
+- **Cycle-32 SHA-capture cumulative record (cycle 59 = 10th cycle running this discipline):** stable cycles 32–45 = `4563790d → 9ebfcc8b`, stable 41–45, edit 46 `9ebfcc8b → 268dc1e4`, stable 46–53, edit 54 `268dc1e4 → b63c2c4`, stable 54–57, edit 58 `b63c2c4 → d181a343`, edit 59 `d181a343 → f90b552a`. Five external edits (54, 58, 59) tracked under the discipline. Cycle 59 is the first edit to NET-IMPROVE the test suite.
+
+
 ## Cycle 57 — 2026-07-04 (Saturday, Asia/Tokyo, 01:17 JST cron fire)
 
 **Branch:** `feat/memory-map` (unchanged).
