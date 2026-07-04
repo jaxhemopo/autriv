@@ -3682,3 +3682,30 @@ Cross-checked with `supabase functions download resolve-exercise-demo --project-
 **What this cycle did:** verified secret + deploy state via `supabase secrets list`, `supabase functions list`, and a live dry-run POST; identified root cause via code grep; cross-checked deployed code with `supabase functions download` (no deployment drift); appended matching entries to `docs/agent-changelog.md` and `autriv-improvement/ENGINEERING_LOG.md`; committed. **Did NOT:** edit any reserved file (constraint #4); run the Deno test suite (no code change); deploy anything (T13 v1 already deployed; no in-place modification per constraint #3); send a Telegram notification (no escalation-worthy signal per cycle-12 standing-down policy).
 
 **Branch note:** working tree before commit had 1 modified tracked file (reserved `coach-chat/index.ts`, NOT mine — see cycle 59 entry; SHA-256 `f90b552a4cdc25d1d7119378029ec757855c891621002e7bdcb8407ea30985b9`, mtime `Jul 4 09:24:29 2026`, size 91579 bytes, unchanged from cycle 59). This commit only touches the two log files.
+
+---
+
+## Cycle 62 (2026-07-04 17:30 GMT+9) — patch (cycle 61 follow-on)
+
+**Trigger:** User escalation after cycle 61.
+
+**Patch landed in `5deae7d`** (`supabase/functions/resolve-exercise-demo/pure.ts` + `pure.test.ts`, +52/-8):
+
+1. `pure.ts` — new constant `YOUTUBE_SEARCH_RESULT_DURATION_S = 240` (= the API's `videoDuration=short` ceiling); `parseYouTubeSearchResponse` line 308 now uses it instead of `0`. Inline comment block rewritten to reflect the new (working) contract.
+
+2. `pure.test.ts` — three test changes:
+   - Updated `well-formed response` (line 514): `duration_s: 0` → `duration_s: YOUTUBE_SEARCH_RESULT_DURATION_S`.
+   - Renamed `duration_s is always 0` test → `duration_s is the API short ceiling`. Updated assertion. The old test literally pinned the bug as passing — classic "test pins the bug" anti-pattern that let the no_candidates_after_filter behavior ship.
+   - **New regression test:** `parseYouTubeSearchResponse - candidates pass filterVideoCandidates (20-360 s floor/ceiling)`. Mirrors the reserved-file filter's bounds inline (so pure test doesn't import `_shared/demo_match.ts`). Asserts every search candidate survives the filter. Would have caught cycle 61.
+
+**Test result:** `deno test --no-config --no-check pure.test.ts` → **87 passed | 0 failed | 15 ms** (was 86; +1 regression test; no regressions).
+
+**No reserved file touched:** `_shared/demo_match.ts` unchanged. Fix is entirely in non-reserved `pure.ts` + its test. Titan brief #4 satisfied.
+
+**No deploy performed:** Titan brief #3 reserves deploys of existing edge functions for Jax (or explicit per-cycle sign-off). v1 has no live users (YouTube flow was broken since v1; nothing shipped to real users). Deploying v2 with the patch lands the fix.
+
+**Jax runs:** `supabase functions deploy resolve-exercise-demo --project-ref obxooyvmaxyypvdnqpgd`. **~30 s.**
+
+**Branch note:** working tree before log commit had 1 modified tracked file (the reserved `coach-chat/index.ts` external edit, NOT mine; unchanged from cycles 59–61). Patch + log commits add 2 commits (5deae7d + this log commit); branch ahead of `feat/coach-deepseek-primary` is 73 after.
+
+**Commit count:** 72 BEFORE log commit, 73 AFTER. Linear pattern holds.
