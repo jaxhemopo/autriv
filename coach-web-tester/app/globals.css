@@ -92,14 +92,18 @@ pre { background: #111; border: 1px solid var(--border); border-radius: 8px; pad
 /* ---- Conversational coach ---- */
 .coach { display: flex; flex-direction: column; }
 
-/* Card dock — sticky, and slides away to a side tab so it never blocks chat */
-.cardDock {
+/* Sticky zone at the top of the chat: segmented card switcher + open card */
+.cardZone {
   position: sticky;
   top: 8px;
   z-index: 5;
+  margin-bottom: 4px;
+}
+
+/* Card dock — slides away when hidden so it never blocks chat */
+.cardDock {
   transition: transform 0.28s ease, opacity 0.24s ease, max-height 0.28s ease, margin 0.28s ease;
   max-height: 56vh;
-  margin-bottom: 4px;
 }
 .cardDock.collapsed {
   transform: translateX(115%);
@@ -127,39 +131,63 @@ pre { background: #111; border: 1px solid var(--border); border-radius: 8px; pad
   margin-left: 10px;
 }
 
-/* Side tabs on the LEFT edge — never collide with the card's top-right Hide button.
-   Stackable for meal/mobility/etc. */
-.dockTabs {
-  position: fixed;
-  left: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 6;
+/* Segmented card switcher — one pill per card type, above the card dock.
+   Active segment fills gold; inactive segments stay outlined/muted. */
+.segBar {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 2px 0 10px;
 }
-.cardTab {
-  display: flex;
-  flex-direction: column;
+.seg {
+  display: inline-flex;
   align-items: center;
-  gap: 3px;
-  width: 46px;
-  background: rgba(36, 36, 36, 0.92);
-  color: var(--gold);
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 999px;
   border: 1px solid var(--border);
-  border-left: 3px solid var(--gold);
-  border-radius: 0 14px 14px 0;
-  padding: 9px 6px;
-  box-shadow: 2px 3px 14px rgba(0, 0, 0, 0.45);
+  background: rgba(42, 42, 42, 0.92);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
-  cursor: pointer;
-  transition: transform 0.15s ease, background 0.15s ease;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
-.cardTab:hover { transform: translateX(2px); background: rgba(48, 48, 48, 0.95); }
-.cardTab .tabIcon { font-size: 17px; line-height: 1; }
-.cardTab .tabLabel { font-size: 9px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.seg:hover { border-color: var(--gold); color: var(--text); }
+.seg.active {
+  background: var(--gold);
+  border-color: var(--gold);
+  color: #1a1a1a;
+  box-shadow: 0 2px 10px rgba(212, 175, 55, 0.25);
+}
+.seg .segIcon { font-size: 15px; line-height: 1; }
+.seg .segLabel { white-space: nowrap; letter-spacing: 0.02em; }
+.seg .segCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(212, 175, 55, 0.16);
+  border: 1px solid rgba(212, 175, 55, 0.4);
+  color: var(--gold);
+}
+.seg.active .segCount {
+  background: rgba(26, 26, 26, 0.16);
+  border-color: rgba(26, 26, 26, 0.35);
+  color: #1a1a1a;
+}
+
+/* Card status chips (type + planned/done) */
+.pill.status { text-transform: capitalize; }
+.pill.status.planned { background: #3a3a2a; color: var(--gold); }
+.pill.status.done { background: rgba(76, 175, 80, 0.14); color: var(--ok); border: 1px solid rgba(76, 175, 80, 0.4); }
 
 /* Rich, multi-line prescription text (Setup / Volume / Execution / Rest) */
 .presc { white-space: pre-wrap; margin-top: 4px; line-height: 1.5; }

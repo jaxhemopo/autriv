@@ -147,6 +147,14 @@ serve(async (req) => {
     turnCount += 1;
     addUsage(usage, r.usage);
     const trace: TraceTurn[] = [];
+    // Deterministic rule-5 enforcement (2026-07-05, prod-bug fix): the model
+    // reliably re-emits already-executed actions on the re-plan pass despite
+    // the prompt forbidding it, duplicating ledger/goal rows every rejected
+    // turn. Adherence ≠ enforcement — so the executor skips any pass-1 step
+    // whose action type already succeeded in pass 0, EXCEPT the card-writing
+    // actions (those are the whole point of the re-plan).
+    const succeededTypes = new Set<string>();
+    const CARD_ACTIONS = new Set(["write_card", "adapt_card", "edit_exercise"]);
     // The model may act with one OR MORE tools in a turn; run them in order.
     // One re-plan if the backstop rejects any step. Every decision is traced.
     for (let pass = 0; pass < 2; pass++) {
@@ -159,9 +167,14 @@ serve(async (req) => {
       const tSteps: TraceStep[] = steps.map((s) => ({ action: s.action, args: traceArgs(s.args), status: "pending" }));
       let rejected: { action: string; violations?: { exercise: string; restriction: string }[] } | null = null;
       for (let i = 0; i < steps.length; i++) {
+        if (pass > 0 && succeededTypes.has(steps[i].action) && !CARD_ACTIONS.has(steps[i].action)) {
+          tSteps[i].status = "skipped_duplicate"; // already ran in pass 0
+          continue;
+        }
         const result = await runTool(supabase, user.id, date, packet, steps[i]);
         tSteps[i].status = result.status;
         if (result.status === "rejected") { rejected = { action: steps[i].action, violations: result.violations }; break; }
+        if (result.status === "ok") succeededTypes.add(steps[i].action);
         // Refresh so a later step sees the effect of an earlier one (e.g. adapt after a log).
         packet = await assembleContextPacket(supabase, user.id, date);
       }
@@ -1073,13 +1086,41 @@ async function runTool(supabase: Supa, userId: string, date: string, packet: any
     case "update_biomechanics": {
       const a = d.args ?? {};
       if (!a.body_part) return { status: "noop" };
+      const severity = String(a.severity ?? "active");
+      const restriction = a.restriction_type ?? null;
+      // Deterministic dedupe (2026-07-05, prod-bug fix): the model re-logs the
+      // same flag every turn ("sore back" → a fresh row per turn), and injuries
+      // are never truncated from the packet, so rows compounded into 100K-token
+      // packets. If an ACTIVE row already exists for this (body_part, severity,
+      // restriction_type), UPDATE its description/adjustment instead of
+      // inserting — freshness without growth. A change in severity or
+      // restriction_type is a genuinely new clinical fact → new row.
+      // restriction_type is nullable — match it in JS to avoid .is/.eq
+      // builder inconsistencies across supabase-js versions.
+      const { data: candidates } = await supabase
+        .from("biomechanics_ledger")
+        .select("id, restriction_type")
+        .eq("user_id", userId)
+        .eq("status", "active")
+        .eq("severity", severity)
+        .ilike("body_part", String(a.body_part).trim());
+      const match = (candidates ?? []).find((r: { restriction_type: string | null }) =>
+        (r.restriction_type ?? null) === restriction
+      );
+      if (match) {
+        await supabase.from("biomechanics_ledger").update({
+          description: a.description ?? "",
+          tactical_adjustment: a.tactical_adjustment ?? null,
+        }).eq("id", match.id).eq("user_id", userId);
+        return { status: "ok" };
+      }
       await supabase.from("biomechanics_ledger").insert({
         user_id: userId,
         body_part: a.body_part,
         description: a.description ?? "",
         tactical_adjustment: a.tactical_adjustment ?? null,
-        restriction_type: a.restriction_type ?? null,
-        severity: a.severity ?? "active",
+        restriction_type: restriction,
+        severity,
         status: "active",
       });
       return { status: "ok" };
@@ -1087,6 +1128,19 @@ async function runTool(supabase: Supa, userId: string, date: string, packet: any
     case "set_goal": {
       const a = d.args ?? {};
       if (!a.goal_text) return { status: "noop" };
+      // Deterministic dedupe (2026-07-05): identical active goal_text → noop-ok.
+      // The model re-states goals on re-plans and repeated turns; 65 active
+      // goals accumulated on one test persona. Different wording still inserts
+      // (a genuinely revised goal is legitimate).
+      const { data: dupe } = await supabase
+        .from("agent_goals")
+        .select("id")
+        .eq("user_id", userId)
+        .eq("status", "active")
+        .eq("goal_text", String(a.goal_text))
+        .limit(1)
+        .maybeSingle();
+      if (dupe?.id) return { status: "ok" };
       await supabase.from("agent_goals").insert({
         user_id: userId,
         goal_text: a.goal_text,

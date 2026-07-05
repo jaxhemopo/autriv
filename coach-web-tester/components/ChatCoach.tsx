@@ -32,8 +32,15 @@ const ICONS: Record<string, string> = {
   "rehab-prehab": "🩹",
   conditioning: "🏃",
 };
+const LABELS: Record<string, string> = {
+  strength: "Strength",
+  mobility: "Mobility",
+  "rehab-prehab": "Rehab / Prehab",
+  conditioning: "Conditioning",
+};
 const iconFor = (t?: string | null) => ICONS[t ?? ""] ?? "📋";
-const labelFor = (t?: string | null) => (t ? t[0].toUpperCase() + t.slice(1, 8) : "Session");
+const labelFor = (t?: string | null) =>
+  t ? LABELS[t] ?? t.charAt(0).toUpperCase() + t.slice(1) : "Session";
 
 // Dev/eval helper: serialise the whole session to a markdown artifact you can paste
 // to a second/third model (Claude, Gemini) for review. Includes the conversation AND
@@ -222,28 +229,58 @@ export default function ChatCoach() {
   }
 
   const openCard = cards.find((c) => c.id === openId) ?? null;
-  const tabCards = cards.filter((c) => c.id !== openId);
+  // Group today's cards by type for the segmented switcher (one segment per type,
+  // count badge when a type has more than one card).
+  const cardGroups: { type: string; group: WorkoutCard[] }[] = [];
+  for (const c of cards) {
+    const type = c.workout_type ?? "session";
+    const existing = cardGroups.find((g) => g.type === type);
+    if (existing) existing.group.push(c);
+    else cardGroups.push({ type, group: [c] });
+  }
 
   return (
     <div className="coach">
-      {/* Open card sits in the dock; the rest live as side tabs */}
-      <div className={`cardDock ${openCard ? "" : "collapsed"}`}>
-        {openCard && (
-          <CardView
-            card={openCard}
-            onHide={() => setOpenId(null)}
-            onLogged={onLogged}
-          />
+      {/* Segmented switcher + open card share one sticky zone above the chat */}
+      <div className="cardZone">
+        {cardGroups.length > 0 && (
+          <div className="segBar" role="tablist" aria-label="Today's cards">
+            {cardGroups.map(({ type, group }) => {
+              const active = openCard != null && (openCard.workout_type ?? "session") === type;
+              return (
+                <button
+                  key={type}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`seg${active ? " active" : ""}`}
+                  title={group.map((c) => c.title ?? "Session").join(" · ")}
+                  onClick={() => {
+                    // Open the first card of this type; if one is already open
+                    // and the type has more, cycle to the next.
+                    const idx = group.findIndex((c) => c.id === openId);
+                    const next = group[(idx + 1) % group.length] ?? group[0];
+                    setOpenId(next.id ?? null);
+                  }}
+                >
+                  <span className="segIcon" aria-hidden="true">{iconFor(type)}</span>
+                  <span className="segLabel">{labelFor(type)}</span>
+                  {group.length > 1 && <span className="segCount">{group.length}</span>}
+                </button>
+              );
+            })}
+          </div>
         )}
-      </div>
 
-      <div className="dockTabs">
-        {tabCards.map((c) => (
-          <button key={c.id} className="cardTab" onClick={() => setOpenId(c.id ?? null)} title={c.title ?? "Session"}>
-            <span className="tabIcon">{iconFor(c.workout_type)}</span>
-            <span className="tabLabel">{labelFor(c.workout_type)}</span>
-          </button>
-        ))}
+        <div className={`cardDock ${openCard ? "" : "collapsed"}`}>
+          {openCard && (
+            <CardView
+              card={openCard}
+              onHide={() => setOpenId(null)}
+              onLogged={onLogged}
+            />
+          )}
+        </div>
       </div>
 
       <div className="feed" ref={feedRef}>
@@ -386,8 +423,13 @@ function CardView({
         <button className="hideBtn" onClick={onHide} aria-label="Hide card">Hide ›</button>
       </div>
       {(card.workout_type || card.status) && (
-        <div className="muted" style={{ marginTop: 4 }}>
-          {card.workout_type}{card.workout_type && card.status ? " · " : ""}{card.status}
+        <div className="row" style={{ marginTop: 6, gap: 6 }}>
+          {card.workout_type && <span className="pill note">{labelFor(card.workout_type)}</span>}
+          {card.status && (
+            <span className={`pill status ${/done|complete/i.test(card.status) ? "done" : "planned"}`}>
+              {card.status}
+            </span>
+          )}
         </div>
       )}
       {card.coach_note && <p style={{ margin: "8px 0 0", fontStyle: "italic" }}>“{card.coach_note}”</p>}

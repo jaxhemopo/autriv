@@ -455,11 +455,26 @@ export async function assembleContextPacket(
   // intentionally not always populated — see training_profile docstring above.
   const training_profile = assembleTrainingProfile(profile);
 
-  const { data: injuries } = await supabase
+  const { data: injuriesRaw } = await supabase
     .from("biomechanics_ledger")
     .select("body_part, description, restriction_type, tactical_adjustment, severity")
     .eq("user_id", userId)
     .eq("status", "active");
+  // Packet-side collapse (2026-07-05, prod-bug fix): historical duplicate
+  // ACTIVE rows (the model used to re-log the same flag every turn) ballooned
+  // packets into the 100K-token range because injuries are never truncated.
+  // Collapsing EXACT duplicates loses zero clinical information — distinct
+  // descriptions/severities/restrictions all survive. The write path now
+  // prevents new duplicates; this guards against the existing backlog and any
+  // future writer that bypasses runTool.
+  const injSeen = new Set<string>();
+  const injuries = (injuriesRaw ?? []).filter((r: Record<string, unknown>) => {
+    const key = [r.body_part, r.description, r.restriction_type ?? "", r.severity]
+      .map((v) => String(v ?? "").toLowerCase().trim()).join("|");
+    if (injSeen.has(key)) return false;
+    injSeen.add(key);
+    return true;
+  });
 
   // Durable goals + hard deadlines the coach must plan toward. Merges the profile's
   // single goal field with structured agent_goals rows (e.g. "sub-5 Bronco by Aug 17").
@@ -477,7 +492,7 @@ export async function assembleContextPacket(
     return Number.isNaN(ms) ? null : Math.round((ms / 604800000) * 10) / 10; // weeks, 1 dp
   };
 
-  const goals = [
+  const goalsAll = [
     ...(profile?.goal
       ? [{ text: profile.goal as string, horizon: (profile.target_timeline as string) ?? null }]
       : []),
@@ -490,6 +505,14 @@ export async function assembleContextPacket(
       weeks_remaining: weeksTo((g.deadline as string) ?? null),
     })),
   ];
+  // Same collapse for goals (2026-07-05): identical goal text = one entry.
+  const goalSeen = new Set<string>();
+  const goals = goalsAll.filter((g) => {
+    const key = String(g.text ?? "").toLowerCase().trim();
+    if (goalSeen.has(key)) return false;
+    goalSeen.add(key);
+    return true;
+  });
 
   // Strictly PRIOR sessions (card_date < date). Today's cards are surfaced separately via
   // today_cards; bounding here keeps future-dated cards from leaking into "recent" when the
