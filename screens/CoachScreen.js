@@ -33,6 +33,12 @@ import { useUser } from '../context/UserContext';
 
 const EMPTY_STATE_LINE = 'Tell me how you\'re feeling today, or ask for a session.';
 
+// Weekly review (replaces the retired Sunday Strategist): one ordinary coach
+// turn, sent by the Sunday chip. Must stay in sync with the web tester's
+// WEEKLY_REVIEW_PROMPT and coach-prompt-additions.md §6.
+const WEEKLY_REVIEW_PROMPT =
+  "Let's do the weekly review — how did last week actually go, and what's the plan for this week?";
+
 // Card-type chip labels/icons (mirrors ChatCoach.tsx ICONS map, Ionicons instead of emoji).
 const TYPE_ICONS = {
   strength: 'barbell-outline',
@@ -73,6 +79,16 @@ export default function CoachScreen({ navigation }) {
   const [capped, setCapped] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
 
+  // Sunday weekly-review nudge (replaces the retired Sunday Strategist
+  // auto-trigger): the coach IS the strategist, but only when the athlete
+  // opts in. Chip shows on Sundays until used or dismissed this session.
+  const [reviewDismissed, setReviewDismissed] = useState(false);
+  const isSunday = new Date().getDay() === 0;
+  const reviewDone = messages.some(
+    (m) => m.role === 'user' && m.content === WEEKLY_REVIEW_PROMPT,
+  );
+  const showReviewChip = isSunday && !reviewDone && !reviewDismissed && !capped;
+
   const feedRef = useRef(null);
 
   // ── Cards: fetch today's from agent_workout_cards (RLS scopes to user) ──
@@ -108,8 +124,9 @@ export default function CoachScreen({ navigation }) {
   }, [messages, busy]);
 
   // ── Chat turn: coach-chat edge function ──
-  const send = async () => {
-    const text = input.trim();
+  const send = async () => sendText(input.trim());
+
+  const sendText = async (text) => {
     if (!text || busy) return;
     setInput('');
     const next = [...messages, { role: 'user', content: text }];
@@ -432,6 +449,37 @@ export default function CoachScreen({ navigation }) {
                 {cards.map(renderCard)}
               </ScrollView>
             )}
+          </View>
+        )}
+
+        {/* Sunday weekly-review nudge */}
+        {showReviewChip && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingBottom: 6, gap: 8 }}>
+            <TouchableOpacity
+              onPress={() => sendText(WEEKLY_REVIEW_PROMPT)}
+              disabled={busy}
+              style={{
+                flex: 1,
+                paddingVertical: 10,
+                paddingHorizontal: 14,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: 'rgba(212,175,55,0.45)',
+                backgroundColor: 'rgba(212,175,55,0.12)',
+              }}
+              testID="weekly-review-chip"
+            >
+              <Text style={{ color: colors.text, fontSize: 14 }}>
+                🗓 <Text style={{ fontWeight: '700' }}>It's Sunday</Text> — review last week & plan the week ahead?
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setReviewDismissed(true)}
+              accessibilityLabel="Dismiss weekly review suggestion"
+              style={{ padding: 8 }}
+            >
+              <Text style={{ color: isDarkMode ? '#888888' : '#999999', fontSize: 16 }}>✕</Text>
+            </TouchableOpacity>
           </View>
         )}
 
