@@ -104,6 +104,8 @@ OUTPUT — respond with ONLY a JSON object (no prose, no markdown fence) with th
         equipment    — what gear / space they actually have ("home gym — barbell and dumbbells, no cable or machine", "hotel-gym-only on travel weeks").
         motivation   — durable "why" (use this when motivation_text captures the same fact and you want it persistent; also use for non-deadline reasons like "loves the way lifting makes me feel").
         constraint   — injury-shaped or environment-shaped hard limits that change programming ("bad right knee — no deep squats or jumping", "apartment noise rule — no jumping").
+        sport_calendar — season / fixture rhythm the plan bends around ("season ends October", "games most Saturdays", "pre-season starts February"). Prefer this over schedule when the rhythm comes from a sport's calendar.
+        travel       — recurring displacement that changes equipment or recovery ("away games every other week", "in hotels 2 weeks a month"). Prefer this over equipment when the limitation is travel-driven.
       Salience 1..5 (4 for hard preferences / dislikes / motivation with deadline, 3 for durable context, 2 for low-urgency facts).
 
 PRIVACY GUARD: do NOT infer health, relationships, body composition, or anything the athlete didn't share. If a category isn't in the utterance, OMIT it. If the utterance is empty / "skip" / chit-chat / a deferral ("I'll think about it"), respond with an object whose arrays are empty and motivation_text is null — nothing to capture.

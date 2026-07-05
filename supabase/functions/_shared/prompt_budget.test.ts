@@ -130,9 +130,9 @@ const MAX_PROMPT_TOKENS = 18_700;
 // ATHLETE CONTEXT field list, plus Jax's post-cycle-51 rule refinements.
 // Previous baselines: 62,980 / 15,745 / 12,634 (2026-07-03 first);
 // 59,729 / 14,933 / 12,005 (B-020, cycle 37).
-const BASELINE_COMBINED_CHARS  = 67_891;   // PROMPT (61,461) + RULES (6,429) + newline (1)
-const BASELINE_COMBINED_TOKENS = 16_973;   // chars/4 at T-FINAL re-baseline
-const BASELINE_WORD_TOKENS     = 13_572;   // words*1.3 at T-FINAL re-baseline
+const BASELINE_COMBINED_CHARS  = 68_108;   // T17: +sport_calendar/travel category docs in remember bullet
+const BASELINE_COMBINED_TOKENS = 17_027;   // chars/4 at T17 re-baseline (2026-07-05)
+const BASELINE_WORD_TOKENS     = 13_600;   // words*1.3 at T17 re-baseline
 
 // -----------------------------------------------------------------------------
 // Tests

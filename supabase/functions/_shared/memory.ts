@@ -13,6 +13,14 @@ export const MEMORY_CATEGORIES = [
   "equipment",
   "motivation",
   "constraint",
+  // T17 (Jax-approved 2026-07-05): athlete-life categories. sport_calendar =
+  // season/fixture rhythm the plan must bend around ("season ends October",
+  // "games most Saturdays", "pre-season starts Feb"). travel = recurring
+  // displacement that changes equipment/recovery ("away games every other
+  // week", "hotel gyms 2 weeks/month"). DB CHECK constraint updated in
+  // migration 20260705_memory_categories_t17.sql — keep the three in sync.
+  "sport_calendar",
+  "travel",
 ] as const;
 export type MemoryCategory = (typeof MEMORY_CATEGORIES)[number];
 

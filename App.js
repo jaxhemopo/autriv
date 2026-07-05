@@ -32,6 +32,8 @@ import AnalyzePhotoScreen from './screens/AnalyzePhotoScreen';
 import FavoritesAndRecentScreen from './screens/FavoritesAndRecentScreen';
 import ConditioningWorkoutScreen from './screens/ConditioningWorkoutScreen';
 import MemoriesScreen from './screens/MemoriesScreen';
+import CoachScreen from './screens/CoachScreen';
+import TrainingProfileScreen from './screens/TrainingProfileScreen';
 import LiabilityWaiverScreen from './components/Auth/LiabilityWaiverScreen';
 import PrivacyPolicyScreen from './components/Auth/PrivacyPolicyScreen';
 
@@ -411,6 +413,16 @@ function AppContent() {
               <RootStack.Screen
                 name="Memories"
                 component={MemoriesScreen}
+                options={{ headerShown: false }}
+              />
+              <RootStack.Screen
+                name="Coach"
+                component={CoachScreen}
+                options={{ headerShown: false }}
+              />
+              <RootStack.Screen
+                name="TrainingProfile"
+                component={TrainingProfileScreen}
                 options={{ headerShown: false }}
               />
             </RootStack.Navigator>

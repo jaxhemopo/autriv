@@ -542,6 +542,55 @@ const TrainingScreen = ({ navigation }) => {
           />
         }
       >
+        {/* Agentic coach entry — chat lane into the coach-chat edge function. */}
+        <TouchableOpacity
+          onPress={() => navigation.navigate('Coach')}
+          activeOpacity={0.8}
+          style={{ marginBottom: 16 }}
+        >
+          <LinearGradient
+            colors={isDarkMode ? ['#333333', '#222222'] : ['#FFFFFF', '#F5F7FA']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={{
+              borderRadius: 16,
+              borderWidth: 1,
+              borderColor: '#D4AF37',
+              padding: 16,
+              flexDirection: 'row',
+              alignItems: 'center',
+              ...(isDarkMode ? {} : {
+                shadowColor: '#000',
+                shadowOffset: { width: 0, height: 2 },
+                shadowOpacity: 0.05,
+                shadowRadius: 8,
+                elevation: 3,
+              }),
+            }}
+          >
+            <View style={{
+              width: 44,
+              height: 44,
+              borderRadius: 22,
+              backgroundColor: 'rgba(212, 175, 55, 0.12)',
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginRight: 14,
+            }}>
+              <Ionicons name="chatbubbles" size={22} color="#D4AF37" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', letterSpacing: 1.5, textTransform: 'uppercase', color: '#D4AF37', marginBottom: 2 }}>
+                Your Coach
+              </Text>
+              <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
+                Build today's session, adapt the plan, or just talk
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color="#D4AF37" />
+          </LinearGradient>
+        </TouchableOpacity>
+
         <ProgramScout
           message={activeTrainingNudge?.text}
           actionText={activeTrainingNudge?.actionLabel}

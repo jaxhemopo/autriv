@@ -118,6 +118,25 @@ serve(async (req) => {
   }
 
   const b = body as { user_id: string; text?: string; dry_run?: boolean };
+
+  // ── Auth hardening (strong-model review, 2026-07-05) ──────────────────────
+  // The body's user_id must belong to the caller. Without this check, ANY
+  // authed user (or anyone, if deployed --no-verify-jwt) could write memories
+  // and profile fields for an arbitrary user_id — cross-user pollution of the
+  // coach's memory. Two accepted callers:
+  //   1. The just-onboarded athlete (supabase.functions.invoke sends their
+  //      JWT): resolve it and require user.id === body.user_id.
+  //   2. Server-to-server with the service-role key itself: trusted as-is.
+  const bearer = authHeader.replace("Bearer ", "").trim();
+  if (bearer !== SUPABASE_SERVICE_KEY) {
+    const authClient = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+    const { data: { user: caller }, error: callerErr } = await authClient.auth.getUser(bearer);
+    if (callerErr || !caller) return json({ error: "Unauthorized" }, 401);
+    if (caller.id !== b.user_id) {
+      console.warn(`[onboarding-intake] user_id mismatch: jwt=${caller.id} body=${b.user_id}`);
+      return json({ error: "Forbidden: user_id does not match caller" }, 403);
+    }
+  }
   const text = normalizeIntakeText(b.text);
   if (isSkipText(text)) {
     // Nothing to extract — the most common shape after Skip-button taps that

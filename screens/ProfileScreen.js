@@ -55,6 +55,7 @@ export default function ProfileScreen() {
     { id: 1, name: 'Macro Settings', icon: 'settings-outline', action: 'settings' },
     { id: 2, name: 'Account Details', icon: 'person-outline', action: 'account-details' },
     { id: 9, name: 'What Your Coach Remembers', icon: 'bulb-outline', action: 'memories' },
+    { id: 10, name: 'Training Profile', icon: 'barbell-outline', action: 'training-profile' },
     { id: 4, name: isPremium ? 'Manage Subscription' : 'Upgrade to Premium', icon: isPremium ? 'card-outline' : 'star-outline', action: 'subscription' },
     { id: 8, name: 'Restore Purchases', icon: 'refresh-outline', action: 'restore' },
     { id: 5, name: 'Privacy Policy', icon: 'shield-checkmark-outline', action: 'privacy-policy' },
@@ -410,6 +411,9 @@ Thank you!`;
         break;
       case 'memories':
         navigation.navigate('Memories');
+        break;
+      case 'training-profile':
+        navigation.navigate('TrainingProfile');
         break;
       case 'privacy-policy':
         navigation.navigate('PrivacyPolicy');
