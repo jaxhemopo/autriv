@@ -3,13 +3,16 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import {
   coachChat,
+  finishCard,
   flagExerciseDemo,
   getIsPremium,
   getTodayCards,
   logExercise,
+  runMaintenance,
   type ChatTurn,
   type TraceTurn,
 } from "@/lib/coach";
+import { supabase } from "@/lib/supabase";
 import type { Exercise, WorkoutCard } from "@/lib/types";
 
 const GREETING =
@@ -190,6 +193,30 @@ export default function ChatCoach() {
     setCards((cs) => cs.map((c) => (c.id === cardId ? { ...c, exercises } : c)));
   }
 
+  // Close out a card. Optimistic: 'done' flips the status pill in place (the
+  // card stays in the dock until reload); 'skipped' collapses it out, matching
+  // getTodayCards' skipped filter. On failure, revert quietly — no alert spam.
+  async function onFinish(card: WorkoutCard, status: "done" | "skipped") {
+    const prevCards = cards;
+    const prevOpenId = openId;
+    if (status === "skipped") {
+      setCards((cs) => cs.filter((c) => c.id !== card.id));
+      setOpenId(null);
+    } else {
+      setCards((cs) => cs.map((c) => (c.id === card.id ? { ...c, status } : c)));
+    }
+    try {
+      await finishCard(card.id!, status);
+      // Fold the finished session into memory right away (fire-and-forget).
+      const { data } = await supabase.auth.getUser();
+      if (data.user) runMaintenance(data.user.id);
+    } catch (e) {
+      console.warn("finish card failed:", e);
+      setCards(prevCards);
+      setOpenId(prevOpenId);
+    }
+  }
+
   function downloadChat() {
     const md = buildTranscript(messages, cards, usage);
     const url = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
@@ -260,6 +287,7 @@ export default function ChatCoach() {
               card={openCard}
               onHide={() => setOpenId(null)}
               onLogged={onLogged}
+              onFinish={(status) => void onFinish(openCard, status)}
             />
           )}
         </div>
@@ -396,13 +424,16 @@ function CardView({
   card,
   onHide,
   onLogged,
+  onFinish,
 }: {
   card: WorkoutCard;
   onHide: () => void;
   onLogged: (cardId: string, exercises: Exercise[]) => void;
+  onFinish: (status: "done" | "skipped") => void;
 }) {
   // Only load-based sessions get weight x reps logging (mobility/rehab don't).
   const loggable = ["strength", "conditioning"].includes((card.workout_type ?? "").toLowerCase());
+  const isDone = /done|complete/i.test(card.status ?? "");
   return (
     <div className="card pinned">
       <div className="spread" style={{ alignItems: "flex-start" }}>
@@ -430,6 +461,24 @@ function CardView({
           }} />
         ))}
       </ol>
+      {/* Close-out footer: the one solid-gold action on the card, plus a quiet
+          skip. A done card stays docked with its pill until reload; only skip
+          removes it (matching the skipped filter in getTodayCards). */}
+      <div className="cardFooter">
+        <button
+          type="button"
+          className="finishBtn"
+          disabled={isDone}
+          onClick={() => onFinish("done")}
+        >
+          {isDone ? "Completed ✓" : "Finish workout"}
+        </button>
+        {!isDone && (
+          <button type="button" className="skipBtn" onClick={() => onFinish("skipped")}>
+            Skip
+          </button>
+        )}
+      </div>
     </div>
   );
 }

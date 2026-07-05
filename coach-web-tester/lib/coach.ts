@@ -241,3 +241,28 @@ export async function setCardStatus(id: string, status: "planned" | "done" | "sk
     .eq("id", id);
   if (error) throw error;
 }
+
+// Close out a card from the chat UI: done or skipped. Same write path as
+// setCardStatus (RLS scopes the update to the signed-in user), narrowed to the
+// two terminal states the card footer offers.
+export async function finishCard(cardId: string, status: "done" | "skipped") {
+  const { error } = await supabase
+    .from("agent_workout_cards")
+    .update({ status, updated_at: new Date().toISOString() })
+    .eq("id", cardId);
+  if (error) throw error;
+}
+
+// Fire-and-forget after a card is finished: kicks the exercise-state fold +
+// episode checks immediately instead of waiting for the next chat turn.
+// Never on the critical path — any failure is a console.warn, nothing more.
+export function runMaintenance(userId: string) {
+  const d = new Date();
+  const localDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  supabase.functions
+    .invoke("memory-maintenance", { body: { user_id: userId, date: localDate } })
+    .then(({ error }) => {
+      if (error) console.warn("memory-maintenance failed:", error);
+    })
+    .catch((e) => console.warn("memory-maintenance failed:", e));
+}

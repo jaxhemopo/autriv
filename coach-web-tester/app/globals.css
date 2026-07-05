@@ -257,6 +257,29 @@ pre { background: #111113; border: 1px solid var(--border); border-radius: 8px; 
 .demoChip svg { display: block; flex-shrink: 0; }
 .demoChip.flagged { opacity: 0.4; border-style: dashed; }
 
+/* Card close-out footer — hairline above, one solid-gold primary action
+   (Finish workout) + a quiet text-button Skip. Base button styles already
+   give the gold fill / dark ink. */
+.cardFooter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.finishBtn { flex: 1; padding: 9px 16px; font-size: 13px; }
+.skipBtn {
+  flex-shrink: 0;
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  padding: 9px 10px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.skipBtn:hover { color: var(--text); }
+
 /* Per-exercise weight x reps logging */
 .logrow { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
 .logIn { width: 78px; padding: 7px 8px; font-size: 13px; }

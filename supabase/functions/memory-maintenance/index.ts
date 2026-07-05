@@ -67,6 +67,22 @@ serve(async (req) => {
 
   const b = body as { user_id: string; date?: string; dry_run?: boolean };
 
+  // ── Auth hardening (2026-07-05, mirrors onboarding-intake) ────────────────
+  // Two accepted callers: coach-chat server-to-server with the service key,
+  // or a signed-in client whose JWT must match body.user_id. Without this,
+  // any non-empty header could trigger maintenance for arbitrary user_ids
+  // (compute abuse; derived writes stay own-data so no leak — still wrong).
+  const bearer = authHeader.replace("Bearer ", "").trim();
+  if (bearer !== SUPABASE_SERVICE_KEY) {
+    const authClient = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+    const { data: { user: caller }, error: callerErr } = await authClient.auth.getUser(bearer);
+    if (callerErr || !caller) return json({ error: "Unauthorized" }, 401);
+    if (caller.id !== b.user_id) {
+      console.warn(`[memory-maintenance] user_id mismatch: jwt=${caller.id} body=${b.user_id}`);
+      return json({ error: "Forbidden: user_id does not match caller" }, 403);
+    }
+  }
+
   // ── Resolve date ────────────────────────────────────────────────────────────
   // If date is absent or invalid, default to today. Using the passed date
   // preserves the context of what triggered the invoke (the card completion date).
