@@ -26,19 +26,12 @@ const WEEKLY_REVIEW_PROMPT =
 const RATE_IN = 0.3;
 const RATE_OUT = 2.5;
 
-const ICONS: Record<string, string> = {
-  strength: "💪",
-  mobility: "🧘",
-  "rehab-prehab": "🩹",
-  conditioning: "🏃",
-};
 const LABELS: Record<string, string> = {
   strength: "Strength",
   mobility: "Mobility",
   "rehab-prehab": "Rehab / Prehab",
   conditioning: "Conditioning",
 };
-const iconFor = (t?: string | null) => ICONS[t ?? ""] ?? "📋";
 const labelFor = (t?: string | null) =>
   t ? LABELS[t] ?? t.charAt(0).toUpperCase() + t.slice(1) : "Session";
 
@@ -56,33 +49,23 @@ const toolBtn: React.CSSProperties = {
   opacity: 0.85,
 };
 
-// Prescription lines: labelled (Setup/Volume/Execution/Rest). Volume is the number the
-// athlete acts on, so it gets a gold chip to pop out of the block.
-const prescLine: React.CSSProperties = { fontSize: 13, lineHeight: 1.45, opacity: 0.85, marginTop: 2 };
-const prescLabel: React.CSSProperties = { fontWeight: 600, opacity: 0.95 };
+// Prescription lines: labelled (Setup/Volume/Execution/Rest). Sizing/contrast comes
+// from .presc (small, mono, muted); Volume is the number the athlete acts on, so it
+// gets a restrained gold chip to stand out of the block.
+const prescLine: React.CSSProperties = { lineHeight: 1.55, marginTop: 2 };
+const prescLabel: React.CSSProperties = { fontWeight: 600, color: "#cfcfd4" };
 const volumeLine: React.CSSProperties = {
   display: "inline-block",
   margin: "5px 0 3px",
-  padding: "2px 9px",
-  fontSize: 14,
-  fontWeight: 700,
-  color: "#E7B53C",
-  background: "rgba(231,181,60,0.12)",
-  border: "1px solid rgba(231,181,60,0.38)",
+  padding: "2px 8px",
+  fontSize: 12,
+  fontWeight: 600,
+  color: "#d4af37",
+  background: "rgba(212,175,55,0.08)",
+  border: "1px solid rgba(212,175,55,0.35)",
   borderRadius: 6,
 };
-const volumeLabel: React.CSSProperties = { fontWeight: 800, letterSpacing: 0.2 };
-
-const traceBox: React.CSSProperties = {
-  alignSelf: "flex-start",
-  maxWidth: "90%",
-  margin: "-4px 0 2px",
-  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-  fontSize: 11,
-  lineHeight: 1.5,
-  opacity: 0.6,
-  whiteSpace: "pre-wrap",
-};
+const volumeLabel: React.CSSProperties = { fontWeight: 700 };
 
 // Render a decision trace as one line per step: "adapt_card(mode=adjust) → ok".
 function fmtTraceArgs(args: Record<string, unknown>): string {
@@ -114,14 +97,14 @@ function buildTranscript(messages: ChatTurn[], cards: WorkoutCard[], usage: Usag
   for (const m of messages) {
     if (m.content === GREETING) continue; // static UI greeting, not part of the convo
     L.push(`**${m.role === "user" ? "Athlete" : "Coach"}:** ${m.content}`);
-    if (m.role === "assistant") for (const l of traceLines(m.trace)) L.push(`    🔧 ${l}`);
+    if (m.role === "assistant") for (const l of traceLines(m.trace)) L.push(`    - ${l}`);
     L.push("");
   }
   L.push(`## Today's cards (current state)`);
   if (!cards.length) L.push("_(none)_");
   for (const c of cards) {
     L.push("");
-    L.push(`### ${iconFor(c.workout_type)} ${c.title ?? "Session"} — ${c.workout_type ?? "?"} · ${c.status ?? "?"}`);
+    L.push(`### ${c.title ?? "Session"} — ${c.workout_type ?? "?"} · ${c.status ?? "?"}`);
     if (c.coach_note) L.push(`> ${c.coach_note}`);
     (c.exercises ?? []).forEach((ex, i) => {
       L.push(`${i + 1}. **${ex.name}**`);
@@ -263,7 +246,6 @@ export default function ChatCoach() {
                     setOpenId(next.id ?? null);
                   }}
                 >
-                  <span className="segIcon" aria-hidden="true">{iconFor(type)}</span>
                   <span className="segLabel">{labelFor(type)}</span>
                   {group.length > 1 && <span className="segCount">{group.length}</span>}
                 </button>
@@ -284,18 +266,24 @@ export default function ChatCoach() {
       </div>
 
       <div className="feed" ref={feedRef}>
-        {messages.map((m, i) => (
-          <Fragment key={i}>
-            <div className={`bubble ${m.role}`}>{m.content}</div>
-            {m.role === "assistant" && traceLines(m.trace).length > 0 && (
-              <div style={traceBox}>
-                {traceLines(m.trace).map((l, j) => (
-                  <div key={j}>🔧 {l}</div>
-                ))}
-              </div>
-            )}
-          </Fragment>
-        ))}
+        {messages.map((m, i) => {
+          const lines = m.role === "assistant" ? traceLines(m.trace) : [];
+          return (
+            <Fragment key={i}>
+              <div className={`bubble ${m.role}`}>{m.content}</div>
+              {lines.length > 0 && (
+                <details className="trace">
+                  <summary>Actions ({lines.length})</summary>
+                  <div className="traceBody">
+                    {lines.map((l, j) => (
+                      <div key={j}>{l}</div>
+                    ))}
+                  </div>
+                </details>
+              )}
+            </Fragment>
+          );
+        })}
         {busy && <div className="bubble assistant muted">coach is thinking…</div>}
       </div>
 
@@ -311,16 +299,17 @@ export default function ChatCoach() {
               flex: 1,
               textAlign: "left",
               padding: "10px 14px",
-              borderRadius: 12,
-              border: "1px solid rgba(231,181,60,0.38)",
-              background: "rgba(231,181,60,0.10)",
+              borderRadius: 10,
+              border: "1px solid rgba(212,175,55,0.35)",
+              background: "rgba(212,175,55,0.08)",
               color: "inherit",
               cursor: "pointer",
-              fontSize: 14,
+              fontSize: 13,
+              fontWeight: 400,
             }}
             title="Review last week and plan the week ahead with your coach"
           >
-            🗓 <strong>It's Sunday</strong> — review last week &amp; plan the week ahead?
+            <strong>It&apos;s Sunday</strong> — review last week &amp; plan the week ahead?
           </button>
           <button
             type="button"
@@ -339,7 +328,7 @@ export default function ChatCoach() {
           style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}
         >
           <span>
-            ⏳ Daily coaching limit reached — your cards and plan still work. The chat lane resets tomorrow (UTC).
+            Daily coaching limit reached — your cards and plan still work. The chat lane resets tomorrow (UTC).
           </span>
           {isPremium === false && (
             <span
@@ -347,15 +336,15 @@ export default function ChatCoach() {
                 whiteSpace: "nowrap",
                 padding: "3px 12px",
                 borderRadius: 999,
-                fontWeight: 700,
+                fontWeight: 600,
                 fontSize: 12,
-                color: "#E7B53C",
-                background: "rgba(231,181,60,0.12)",
-                border: "1px solid rgba(231,181,60,0.38)",
+                color: "#d4af37",
+                background: "rgba(212,175,55,0.1)",
+                border: "1px solid rgba(212,175,55,0.35)",
               }}
               title="Upgrade in the Autriv app for more daily coaching"
             >
-              ★ Upgrade for more daily coaching
+              Upgrade for more daily coaching
             </span>
           )}
         </div>
@@ -363,7 +352,7 @@ export default function ChatCoach() {
 
       {usage.total > 0 && (
         <div className="tokens">
-          🔢 {usage.last.toLocaleString()} last · {usage.total.toLocaleString()} session
+          {usage.last.toLocaleString()} last · {usage.total.toLocaleString()} session
           <span className="tokCost"> · ~${(usage.prompt / 1e6 * RATE_IN + usage.output / 1e6 * RATE_OUT).toFixed(4)} est</span>
         </div>
       )}
@@ -376,7 +365,7 @@ export default function ChatCoach() {
           title="Copy the conversation + current card state as markdown (paste to Claude / Gemini)"
           style={toolBtn}
         >
-          {copied ? "✓ Copied" : "⧉ Copy chat"}
+          {copied ? "Copied" : "Copy chat"}
         </button>
         <button
           type="button"
@@ -385,7 +374,7 @@ export default function ChatCoach() {
           title="Download the transcript as a .md file"
           style={toolBtn}
         >
-          ⤓ .md
+          Download .md
         </button>
       </div>
 
@@ -417,9 +406,7 @@ function CardView({
   return (
     <div className="card pinned">
       <div className="spread" style={{ alignItems: "flex-start" }}>
-        <h3 style={{ margin: 0 }}>
-          {iconFor(card.workout_type)} {card.title ?? "Session"}
-        </h3>
+        <h3 style={{ margin: 0 }}>{card.title ?? "Session"}</h3>
         <button className="hideBtn" onClick={onHide} aria-label="Hide card">Hide ›</button>
       </div>
       {(card.workout_type || card.status) && (
@@ -432,7 +419,9 @@ function CardView({
           )}
         </div>
       )}
-      {card.coach_note && <p style={{ margin: "8px 0 0", fontStyle: "italic" }}>“{card.coach_note}”</p>}
+      {card.coach_note && (
+        <p className="muted" style={{ margin: "8px 0 0", fontStyle: "italic" }}>“{card.coach_note}”</p>
+      )}
       <ol className="exlist">
         {(card.exercises ?? []).map((ex: Exercise, i: number) => (
           <ExerciseRow key={i} ex={ex} showLog={loggable} onLog={async (logged) => {
@@ -507,15 +496,13 @@ function ExerciseRow({ ex, showLog, onLog }: { ex: Exercise; showLog: boolean; o
           href={ex.video_link}
           target="_blank"
           rel="noopener noreferrer"
+          className={`demoChip${flagState === "flagged" ? " flagged" : ""}`}
           title={flagState === "flagged" ? "Demo flagged — thanks" : `Watch a demo of ${ex.name} (long-press / right-click the name to flag a wrong video)`}
-          style={{
-            marginLeft: 8,
-            textDecoration: "none",
-            fontSize: 13,
-            opacity: flagState === "flagged" ? 0.35 : 0.9,
-          }}
         >
-          {flagState === "flagged" ? "▶ ⚑" : "▶"}
+          <svg width="8" height="9" viewBox="0 0 8 9" aria-hidden="true">
+            <path d="M0 0.5 L8 4.5 L0 8.5 Z" fill="currentColor" />
+          </svg>
+          {flagState === "flagged" ? "Demo · flagged" : "Demo"}
         </a>
       )}
       {ex.prescription && (

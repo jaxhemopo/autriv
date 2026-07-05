@@ -1,13 +1,15 @@
 :root {
-  --bg: #1a1a1a;
-  --card: #2a2a2a;
-  --text: #f5f5f5;
-  --muted: #aaaaaa;
+  --bg: #151517;
+  --card: #1c1c1e;
+  --text: #ececec;
+  --muted: #9a9aa0;
   --gold: #d4af37;
-  --border: #404040;
+  --gold-ink: #161309; /* near-black text on gold surfaces */
+  --border: rgba(255, 255, 255, 0.09);
   --danger: #e0533d;
-  --ok: #4caf50;
-  --input: #222222;
+  --ok: #58b15f;
+  --input: #202022;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 
 * { box-sizing: border-box; }
@@ -16,20 +18,48 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  line-height: 1.45;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
 }
 
 main { max-width: 760px; margin: 0 auto; padding: 24px 16px 80px; }
 
-h1 { font-size: 22px; margin: 0; }
-h2 { font-size: 16px; color: var(--gold); margin: 0 0 12px; letter-spacing: 0.02em; }
-h3 { font-size: 15px; margin: 0 0 4px; }
+/* Type scale: 13 / 14 / 16 / 20. Uppercase + tracking reserved for tiny labels. */
+h1 { font-size: 20px; font-weight: 600; margin: 0; }
+h2 {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin: 0 0 12px;
+}
+h3 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+
+/* Top bar: brand small-caps left, session controls right, hairline below */
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 0 12px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+}
+.brand {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text);
+}
 
 .card {
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 10px;
   padding: 16px;
   margin-bottom: 16px;
 }
@@ -46,48 +76,54 @@ input, textarea, select {
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 10px;
+  padding: 10px 12px;
   font-size: 14px;
   font-family: inherit;
+}
+input:focus, textarea:focus, select:focus {
+  outline: none;
+  border-color: rgba(212, 175, 55, 0.5);
 }
 textarea { min-height: 60px; resize: vertical; }
 
 button {
   background: var(--gold);
-  color: #1a1a1a;
+  color: var(--gold-ink);
   border: none;
   border-radius: 8px;
   padding: 10px 16px;
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
+  font-family: inherit;
 }
-button.secondary { background: transparent; color: var(--gold); border: 1px solid var(--gold); }
-button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+button.secondary { background: transparent; color: var(--gold); border: 1px solid rgba(212, 175, 55, 0.5); }
+button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); font-size: 13px; padding: 7px 12px; }
+button.ghost:hover { color: var(--text); }
 button:disabled { opacity: 0.5; cursor: default; }
 
 .tabs { display: flex; gap: 8px; margin-bottom: 20px; flex-wrap: wrap; }
 .tab { padding: 8px 14px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer; font-weight: 500; }
-.tab.active { background: var(--gold); color: #1a1a1a; border-color: var(--gold); }
+.tab.active { background: var(--gold); color: var(--gold-ink); border-color: var(--gold); }
 
 .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
-.pill.severe { background: var(--danger); color: #fff; }
-.pill.active { background: #3a3a2a; color: var(--gold); }
-.pill.note { background: #333; color: var(--muted); }
+.pill.severe { background: transparent; color: var(--danger); border: 1px solid rgba(224, 83, 61, 0.45); }
+.pill.active { background: transparent; color: var(--gold); border: 1px solid rgba(212, 175, 55, 0.4); }
+.pill.note { background: transparent; color: var(--muted); border: 1px solid var(--border); }
 
-.banner { padding: 12px; border-radius: 8px; margin-bottom: 12px; font-size: 14px; }
-.banner.err { background: #3a1f1a; border: 1px solid var(--danger); color: #ffb4a6; }
-.banner.warn { background: #3a331a; border: 1px solid var(--gold); color: #f0d98a; }
-.banner.ok { background: #1f3a22; border: 1px solid var(--ok); color: #a6f0b0; }
+.banner { padding: 12px; border-radius: 8px; margin-bottom: 12px; font-size: 14px; border: 1px solid var(--border); }
+.banner.err { background: rgba(224, 83, 61, 0.08); border-color: rgba(224, 83, 61, 0.4); color: #f0a89c; }
+.banner.warn { background: rgba(212, 175, 55, 0.07); border-color: rgba(212, 175, 55, 0.35); color: #dfc57a; }
+.banner.ok { background: rgba(88, 177, 95, 0.08); border-color: rgba(88, 177, 95, 0.4); color: #9ed8a4; }
 
 .scale { display: flex; gap: 6px; }
 .scale button { flex: 1; background: var(--input); color: var(--text); border: 1px solid var(--border); }
-.scale button.sel { background: var(--gold); color: #1a1a1a; border-color: var(--gold); }
+.scale button.sel { background: var(--gold); color: var(--gold-ink); border-color: var(--gold); }
 
 .ex { border-top: 1px solid var(--border); padding: 10px 0; }
 .ex:first-of-type { border-top: none; }
 
-pre { background: #111; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow: auto; font-size: 12px; color: var(--muted); }
+pre { background: #111113; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow: auto; font-size: 12px; font-family: var(--mono); color: var(--muted); }
 
 /* ---- Conversational coach ---- */
 .coach { display: flex; flex-direction: column; }
@@ -116,8 +152,7 @@ pre { background: #111; border: 1px solid var(--border); border-radius: 8px; pad
   margin-bottom: 0;
   max-height: 56vh;
   overflow-y: auto;
-  border-color: var(--gold);
-  box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
 }
 .hideBtn {
   flex-shrink: 0;
@@ -130,8 +165,9 @@ pre { background: #111; border: 1px solid var(--border); border-radius: 8px; pad
   font-weight: 600;
   margin-left: 10px;
 }
+.hideBtn:hover { color: var(--text); }
 
-/* Segmented card switcher — one pill per card type, above the card dock.
+/* Segmented card switcher — one segment per card type, above the card dock.
    Active segment fills gold; inactive segments stay outlined/muted. */
 .segBar {
   display: flex;
@@ -146,24 +182,22 @@ pre { background: #111; border: 1px solid var(--border); border-radius: 8px; pad
   padding: 7px 14px;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background: rgba(42, 42, 42, 0.92);
+  background: rgba(28, 28, 30, 0.92);
   color: var(--muted);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
-  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
 }
-.seg:hover { border-color: var(--gold); color: var(--text); }
+.seg:hover { border-color: rgba(212, 175, 55, 0.5); color: var(--text); }
 .seg.active {
   background: var(--gold);
   border-color: var(--gold);
-  color: #1a1a1a;
-  box-shadow: 0 2px 10px rgba(212, 175, 55, 0.25);
+  color: var(--gold-ink);
 }
-.seg .segIcon { font-size: 15px; line-height: 1; }
-.seg .segLabel { white-space: nowrap; letter-spacing: 0.02em; }
+.seg .segLabel { white-space: nowrap; }
 .seg .segCount {
   display: inline-flex;
   align-items: center;
@@ -174,23 +208,54 @@ pre { background: #111; border: 1px solid var(--border); border-radius: 8px; pad
   border-radius: 999px;
   font-size: 11px;
   font-weight: 700;
-  background: rgba(212, 175, 55, 0.16);
+  background: rgba(212, 175, 55, 0.14);
   border: 1px solid rgba(212, 175, 55, 0.4);
   color: var(--gold);
 }
 .seg.active .segCount {
-  background: rgba(26, 26, 26, 0.16);
-  border-color: rgba(26, 26, 26, 0.35);
-  color: #1a1a1a;
+  background: rgba(22, 19, 9, 0.14);
+  border-color: rgba(22, 19, 9, 0.35);
+  color: var(--gold-ink);
 }
 
 /* Card status chips (type + planned/done) */
 .pill.status { text-transform: capitalize; }
-.pill.status.planned { background: #3a3a2a; color: var(--gold); }
-.pill.status.done { background: rgba(76, 175, 80, 0.14); color: var(--ok); border: 1px solid rgba(76, 175, 80, 0.4); }
+.pill.status.planned { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+.pill.status.done { background: rgba(88, 177, 95, 0.1); color: var(--ok); border: 1px solid rgba(88, 177, 95, 0.35); }
 
-/* Rich, multi-line prescription text (Setup / Volume / Execution / Rest) */
-.presc { white-space: pre-wrap; margin-top: 4px; line-height: 1.5; }
+/* Prescription block (Setup / Volume / Execution / Rest) — quiet mono,
+   smaller and lower-contrast than the exercise name above it. */
+.presc {
+  white-space: pre-wrap;
+  margin-top: 4px;
+  line-height: 1.55;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Demo-video chip on exercise rows: obvious but compact.
+   Gold-tinted border/text on dark, fills on hover. */
+.demoChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 10px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(212, 175, 55, 0.45);
+  color: var(--gold);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  text-decoration: none;
+  vertical-align: 2px;
+  transition: background 0.15s ease;
+}
+.demoChip:hover { background: rgba(212, 175, 55, 0.14); }
+.demoChip svg { display: block; flex-shrink: 0; }
+.demoChip.flagged { opacity: 0.4; border-style: dashed; }
 
 /* Per-exercise weight x reps logging */
 .logrow { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
@@ -198,11 +263,12 @@ pre { background: #111; border: 1px solid var(--border); border-radius: 8px; pad
 .logx { color: var(--muted); font-size: 13px; }
 .logSave { padding: 7px 12px; font-size: 13px; }
 
-/* Dev token-usage meter */
-.tokens { font-size: 11px; color: var(--muted); text-align: right; padding: 2px 2px 6px; letter-spacing: 0.02em; }
-.tokCost { color: var(--gold); }
+/* Dev token-usage meter — informational, kept quiet */
+.tokens { font-size: 11px; color: var(--muted); text-align: right; padding: 2px 2px 6px; font-family: var(--mono); }
+.tokCost { color: var(--muted); }
+
 .exlist { margin: 10px 0 0; padding-left: 20px; }
-.exlist li { padding: 6px 0; border-top: 1px solid var(--border); list-style: decimal; }
+.exlist li { padding: 8px 0; border-top: 1px solid var(--border); list-style: decimal; }
 .exlist li:first-child { border-top: none; }
 
 .feed {
@@ -213,15 +279,42 @@ pre { background: #111; border: 1px solid var(--border); border-radius: 8px; pad
   min-height: 30vh;
 }
 .bubble {
-  max-width: 85%;
-  padding: 10px 13px;
-  border-radius: 14px;
+  max-width: min(72ch, 85%);
+  padding: 10px 14px;
+  border-radius: 10px;
   font-size: 14px;
   white-space: pre-wrap;
   word-wrap: break-word;
 }
 .bubble.assistant { align-self: flex-start; background: var(--card); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
-.bubble.user { align-self: flex-end; background: var(--gold); color: #1a1a1a; border-bottom-right-radius: 4px; }
+.bubble.user { align-self: flex-end; background: var(--gold); color: var(--gold-ink); border-bottom-right-radius: 4px; }
+
+/* Decision trace — collapsed "Actions (n)" disclosure under a coach message */
+details.trace {
+  align-self: flex-start;
+  max-width: min(72ch, 85%);
+  margin: -4px 0 2px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+details.trace summary {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+details.trace summary::-webkit-details-marker { display: none; }
+details.trace summary::before { content: "\25B8  "; }
+details.trace[open] summary::before { content: "\25BE  "; }
+details.trace .traceBody {
+  margin-top: 4px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+  white-space: pre-wrap;
+}
 
 .composer {
   position: sticky;
@@ -232,5 +325,5 @@ pre { background: #111; border: 1px solid var(--border); border-radius: 8px; pad
   background: var(--bg);
   border-top: 1px solid var(--border);
 }
-.composer input { flex: 1; }
-.composer button { flex-shrink: 0; }
+.composer input { flex: 1; border-radius: 10px; }
+.composer button { flex-shrink: 0; border-radius: 10px; }

@@ -29,9 +29,10 @@ export default function Page() {
 
   return (
     <main>
-      <div className="spread" style={{ marginBottom: 4 }}>
-        <h1 style={{ margin: 0 }}>Autriv Coach</h1>
+      <header className="topbar">
+        <span className="brand">Autriv Coach</span>
         <div className="row">
+          <span className="muted" style={{ fontSize: 12 }}>{session.user.email}</span>
           <button className="ghost" onClick={() => setShowData((v) => !v)}>
             {showData ? "Hide data" : "Data"}
           </button>
@@ -39,8 +40,7 @@ export default function Page() {
             Sign out
           </button>
         </div>
-      </div>
-      <p className="muted" style={{ marginTop: 0, marginBottom: 12 }}>{session.user.email}</p>
+      </header>
 
       {/* Inspection panels — collapsed by default; the coach is the main interface */}
       {showData && (

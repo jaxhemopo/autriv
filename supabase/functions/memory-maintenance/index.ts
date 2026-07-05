@@ -25,6 +25,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders, json } from "../_shared/http.ts";
 import { upsertWeekEpisode, upsertMonthEpisode } from "../_shared/episodes.ts";
+import { foldLoggedIntoState, type ExerciseState } from "../_shared/exercise_state.ts";
 import {
   getUrlDryRun,
   resolveDate,
@@ -81,13 +82,14 @@ serve(async (req) => {
   // Both calls are independent and run concurrently. Each is already fire-and-
   // forget internally (returns { written, reason }); we wrap each in try/catch
   // so an uncaught exception never surfaces as a 5xx to the caller.
-  const [weekResult, monthResult] = await Promise.all([
+  const [weekResult, monthResult, foldResult] = await Promise.all([
     callSafe("week", () =>
       upsertWeekEpisode({ supabase, userId: b.user_id, today: date, anchor: null }),
     ),
     callSafe("month", () =>
       upsertMonthEpisode({ supabase, userId: b.user_id, today: date }),
     ),
+    callSafe("fold", () => foldRecentLoggedCards(supabase, b.user_id, date, dryRun)),
   ]);
 
   return json(
@@ -96,10 +98,67 @@ serve(async (req) => {
       date,
       week: weekResult,
       month: monthResult,
+      fold: foldResult,
     },
     200,
   );
 });
+
+// ── Exercise-state fold (M2 wiring — added 2026-07-05) ──────────────────────
+// foldLoggedIntoState (T1) was built and tested but never CALLED — logged
+// weights reached the card jsonb and stopped there; agent_exercise_state
+// stayed empty and the coach kept re-deriving progress from raw cards. This
+// pass folds the last 3 days of cards (any status — athletes log as they go
+// without hitting "done") into per-exercise derived state. Safe to run every
+// turn: the fold is same-day idempotent by design (branch 2 of the helper).
+// deno-lint-ignore no-explicit-any
+async function foldRecentLoggedCards(supabase: any, userId: string, date: string, dryRun: boolean) {
+  const sinceMs = Date.parse(`${date}T00:00:00Z`) - 2 * 86400000;
+  if (Number.isNaN(sinceMs)) return { folded: 0, reason: "bad date" };
+  const since = new Date(sinceMs).toISOString().slice(0, 10);
+
+  const { data: cards, error } = await supabase
+    .from("agent_workout_cards")
+    .select("card_date, exercises")
+    .eq("user_id", userId)
+    .gte("card_date", since)
+    .lte("card_date", date);
+  if (error) return { folded: 0, reason: error.message };
+
+  let folded = 0;
+  for (const c of cards ?? []) {
+    if (!Array.isArray(c.exercises)) continue;
+    for (const e of c.exercises as Record<string, unknown>[]) {
+      const logged = e?.logged;
+      const cid = typeof e?.canonical_id === "string" ? e.canonical_id : null;
+      if (logged == null || logged === "" || !cid) continue;
+
+      const { data: prevRow } = await supabase
+        .from("agent_exercise_state")
+        .select("last_logged, prev_logged, best_logged, sessions_count, last_seen_date, display_name")
+        .eq("user_id", userId)
+        .eq("canonical_id", cid)
+        .maybeSingle();
+
+      const next = foldLoggedIntoState(
+        (prevRow ?? null) as ExerciseState | null,
+        logged,
+        String(e?.name ?? ""),
+        String(c.card_date),
+      );
+      if (!dryRun) {
+        await supabase.from("agent_exercise_state").upsert({
+          user_id: userId,
+          canonical_id: cid,
+          ...next,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: "user_id,canonical_id" });
+      }
+      folded += 1;
+    }
+  }
+  return { folded };
+}
 
 // ── Safe wrapper ─────────────────────────────────────────────────────────────
 
@@ -108,10 +167,10 @@ serve(async (req) => {
  * contract: the caller (coach-chat) never sees a 5xx from this function.
  * Returns a structured result so the response can be informative.
  */
-async function callSafe(
-  label: "week" | "month",
-  fn: () => Promise<{ written: boolean; reason: string }>,
-): Promise<{ written: boolean; reason: string }> {
+async function callSafe<T extends Record<string, unknown>>(
+  label: "week" | "month" | "fold",
+  fn: () => Promise<T>,
+): Promise<T | { written: boolean; reason: string }> {
   try {
     return await fn();
   } catch (err) {
