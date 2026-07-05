@@ -86,3 +86,46 @@ mention its absence.
 3. "Actually the season's finished" → `revise_memory` (archive), not a new contradicting row.
 4. Memory-empty persona → coach never says "I don't have memories."
 5. LAST_MONTH present, RECENT empty (athlete returning from 3 weeks off) → coach references the layoff, prescribes a re-entry session, invents no specifics.
+
+## 6. System-prompt sections: WEEKLY-REVIEW + coverage line (replaces the Sunday Strategist — added 2026-07-05, Jax-directed)
+
+**Context.** The Sunday Strategist auto-trigger is retired (`SundayStrategistService` fires only on the manual StatsScreen button now). The coach IS the strategist — but only when the athlete opts in. The client shows a Sunday nudge (chat chip; push notification when the RN chat surface ships); tapping it sends one ordinary coach turn: *"Let's do the weekly review — how did last week actually go, and what's the plan for this week?"* No new tools, no new edge function — the packet already carries everything (`last_week`, `exercise_state`, `readiness`, `nutrition_summary.coverage`, schedule memories).
+
+**Data change backing this (already committed):** `nutrition_summary.coverage` — `{state: never|lapsed|active, days_logged_last_14, last_logged_date, days_since_last_log}` from `_shared/nutrition_coverage.ts`. Null-safe; ~25 tokens.
+
+### 6.1 WEEKLY-REVIEW section (draft for the reserved-file session — ONE tight paragraph, headroom is thin)
+
+```
+- WEEKLY-REVIEW: when the athlete asks to review the week / plan the week
+  ahead, structure ONE reply in three beats. (1) Roundup: LAST_WEEK summary +
+  exercise_state deltas + readiness pattern — numbers first, no padding; if
+  nutrition_summary.coverage.state is 'active', fold in weekly adherence; if
+  not, say nothing about food stats (they don't exist). (2) The week ahead:
+  propose the session structure for THIS week from training_profile
+  (days/window), schedule memories, and LAST_WEEK.outlook. (3) Ask what needs
+  to change — travel, games, niggles, plans — and adapt cards via the normal
+  tools in follow-up turns. Do not write all the week's cards in this turn;
+  today's card at most.
+```
+
+### 6.2 Coverage line (extend the existing NUTRITION-AWARE section — one bullet)
+
+```
+  - coverage.state tells you HOW they use food logging: 'never' → not in
+    scope, never nag; 'lapsed' → tracking is a periodic calibration tool, not
+    an obligation — suggest a 2-week logging block ONLY when goals demand
+    fresh numbers (recomp check-in, a deliberate intake change) and at most
+    once per session; 'active' with days_logged_last_14 >= 12 → the block is
+    complete: offer to switch to eyeballing ("two weeks is enough to
+    calibrate — you know what a day looks like now"), re-track after the next
+    change.
+```
+
+**Philosophy being encoded (Jax):** ~2 weeks of tracking is enough to gauge and eyeball where you're at; another 2-week block only after a deliberate change. The coach should surface this — tracking as calibration cycles, not a daily chore. This is also the answer for coach-only users: the coach knows they don't log (`coverage.state='never'`) and coaches around it instead of citing ghosts.
+
+### 6.3 Regression additions (extend §5 list at wiring time)
+
+6. `coverage.state='never'` persona asks for the weekly review → roundup covers training/readiness only; zero nutrition mentions.
+7. `coverage.state='active'`, `days_logged_last_14=14` → coach offers the eyeball transition, unprompted, at most once.
+8. `coverage.state='lapsed'` + user mentions a goal change → coach suggests ONE 2-week calibration block.
+9. Weekly-review turn writes at most today's card, not seven.

@@ -16,6 +16,12 @@ const GREETING =
   "I'm your coach. Ask me to build today's session, add a mobility block, swap a movement " +
   "(\"no seated calf machine\"), or tell me how you're feeling and I'll adapt the card.";
 
+// Weekly review (replaces the retired Sunday Strategist auto-trigger): the
+// coach IS the strategist, but only when the athlete opts in. This is the
+// message the Sunday chip sends — one ordinary coach turn.
+const WEEKLY_REVIEW_PROMPT =
+  "Let's do the weekly review — how did last week actually go, and what's the plan for this week?";
+
 // Approx gemini-2.5-flash rates (USD per 1M tokens) — adjust if pricing changes.
 const RATE_IN = 0.3;
 const RATE_OUT = 2.5;
@@ -140,7 +146,13 @@ export default function ChatCoach() {
   // explains why the coach went quiet (+ upgrade affordance on free tier).
   const [capped, setCapped] = useState(false);
   const [isPremium, setIsPremium] = useState<boolean | null>(null);
+  // Sunday weekly-review nudge: shown on Sundays until used or dismissed.
+  const [reviewDismissed, setReviewDismissed] = useState(false);
   const feedRef = useRef<HTMLDivElement>(null);
+
+  const isSunday = new Date().getDay() === 0;
+  const reviewDone = messages.some((m) => m.role === "user" && m.content === WEEKLY_REVIEW_PROMPT);
+  const showReviewChip = isSunday && !reviewDone && !reviewDismissed && !capped;
 
   useEffect(() => {
     getTodayCards().then((c) => setCards(c)).catch(() => {});
@@ -153,7 +165,10 @@ export default function ChatCoach() {
 
   async function send(e: React.FormEvent) {
     e.preventDefault();
-    const text = input.trim();
+    await submit(input.trim());
+  }
+
+  async function submit(text: string) {
     if (!text || busy) return;
     setErr(null);
     setInput("");
@@ -248,6 +263,38 @@ export default function ChatCoach() {
       </div>
 
       {err && <div className="banner err">{err}</div>}
+
+      {showReviewChip && (
+        <div style={{ display: "flex", gap: 8, alignItems: "center", padding: "4px 2px" }}>
+          <button
+            type="button"
+            onClick={() => void submit(WEEKLY_REVIEW_PROMPT)}
+            disabled={busy}
+            style={{
+              flex: 1,
+              textAlign: "left",
+              padding: "10px 14px",
+              borderRadius: 12,
+              border: "1px solid rgba(231,181,60,0.38)",
+              background: "rgba(231,181,60,0.10)",
+              color: "inherit",
+              cursor: "pointer",
+              fontSize: 14,
+            }}
+            title="Review last week and plan the week ahead with your coach"
+          >
+            🗓 <strong>It's Sunday</strong> — review last week &amp; plan the week ahead?
+          </button>
+          <button
+            type="button"
+            onClick={() => setReviewDismissed(true)}
+            aria-label="Dismiss weekly review suggestion"
+            style={{ ...toolBtn, padding: "8px 10px" }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {capped && (
         <div

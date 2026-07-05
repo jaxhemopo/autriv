@@ -72,7 +72,17 @@ export class SundayStrategistService {
             }
 
             // 2. Check if we need to Generate a NEW one
-            const isSundayLunch = day === 0 && hour >= 12;
+            //
+            // RETIRED (Jax, 2026-07-05): the Sunday auto-trigger is OFF. The
+            // agentic coach IS the strategist now — the weekly review happens
+            // as a coach conversation (Sunday nudge in chat → coach walks
+            // last week's episode + plans the week ahead; see
+            // docs/coach-prompt-additions.md §6 WEEKLY-REVIEW). This service
+            // stays callable for the manual "generate strategy" button on
+            // StatsScreen (force=true) and the first-review teaser, but it
+            // never fires on a schedule again.
+            const isSundayLunch = false; // was: day === 0 && hour >= 12;
+            void day; void hour; // retained for the manual-path logs below
 
             const todayStr = now.toISOString().split('T')[0];
             const sixDaysAgo = new Date(now);

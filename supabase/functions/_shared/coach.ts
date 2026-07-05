@@ -5,6 +5,7 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { projectMemoriesForPacket, rankMemoriesForPacket } from "./memory.ts";
+import { classifyNutritionCoverage, type NutritionCoverage } from "./nutrition_coverage.ts";
 
 // deno-lint-ignore no-explicit-any
 export type Supa = ReturnType<typeof createClient<any>>;
@@ -82,6 +83,11 @@ export interface NutritionSummary {
   adherence_today: { calories_pct: number; protein_pct: number; carbs_pct: number; fat_pct: number } | null;
   last_meal: { hours_ago: number; name: string } | null;
   weekly_avg_adherence: { calories_pct: number; protein_pct: number; carbs_pct: number; fat_pct: number } | null;
+  // Tracking-coverage classification (never / lapsed / active + 14-day count).
+  // Lets the coach treat food logging as a periodic 2-week calibration tool
+  // rather than a daily obligation, and never cite stats that don't exist.
+  // See _shared/nutrition_coverage.ts + docs/coach-prompt-additions.md §6.
+  coverage: NutritionCoverage | null;
 }
 
 // Compact training profile for the coach's context packet. Read-only additive
@@ -653,6 +659,31 @@ export async function assembleContextPacket(
     .limit(1)
     .maybeSingle();
 
+  // Coverage classification (never / lapsed / active + 14-day calibration count).
+  // One extra date-only read over the 14-day window; the never/lapsed split
+  // rides on lastMealRow (most recent log ever), so no unbounded history scan.
+  // Null-safe: any read error collapses the block to null and the packet survives.
+  const fourteenDayStartIso = new Date(Date.parse(dayStartIso) - 13 * 86400000).toISOString();
+  let nutritionCoverage: NutritionCoverage | null = null;
+  try {
+    const coverageRead = await supabase
+      .from("meal_history")
+      .select("created_at")
+      .eq("user_id", userId)
+      .gte("created_at", fourteenDayStartIso)
+      .lte("created_at", dayEndIso)
+      .limit(300);
+    if (coverageRead.error) {
+      console.warn("[packet] nutrition coverage read failed:", coverageRead.error?.message ?? coverageRead.error);
+    } else {
+      const dates: unknown[] = (coverageRead.data ?? []).map((r: Record<string, unknown>) => r.created_at);
+      if (lastMealRow?.created_at) dates.push(lastMealRow.created_at);
+      nutritionCoverage = classifyNutritionCoverage(dates, date);
+    }
+  } catch (err) {
+    console.warn("[packet] nutrition coverage threw:", err instanceof Error ? err.message : String(err));
+  }
+
   // Local helpers — null-safe numeric coercion (DB columns are numeric).
   const n = (v: unknown): number => {
     const x = Number(v);
@@ -750,6 +781,7 @@ export async function assembleContextPacket(
     adherence_today: adherenceToday,
     last_meal: lastMealPayload,
     weekly_avg_adherence: weeklyAdherence,
+    coverage: nutritionCoverage,
   };
 
   // ── Memory map blocks (design doc §3–5, T3) ──
