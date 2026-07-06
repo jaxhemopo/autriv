@@ -1,4 +1,25 @@
-import React, { useState, useEffect, useCallback } from 'react';
+// screens/StatsScreen.js
+//
+// The coach's ledger — the read-only progress surface for the agentic-coach
+// era. The center of gravity here is the coaching loop, not nutrition:
+//
+//   1. This week strip     — done/planned + streak (agent_workout_cards),
+//                            today's focus (agent_program_state)
+//   2. Progression         — per-exercise "up from last time" (agent_exercise_state)
+//   3. Readiness trend     — last 14 check-ins (readiness_check), plain Views
+//   4. Weekly reviews      — agent_episodes week summaries (+ month rollup),
+//                            with the manual "Run weekly review" button kept
+//                            (Sunday Strategist force path — intentionally manual)
+//   5. Goals               — active agent_goals with client-side runway
+//   6. Nutrition           — ONE line (meal_history days logged in last 14)
+//
+// Design rules (mirrors CoachScreen.js):
+//   - Every read is RLS-scoped via the supabase client; no user_id filters needed.
+//   - Null-safe everywhere: a missing table / RLS deny / network failure renders
+//     a quiet empty state for that section — the screen never crashes.
+//   - Gold (#D4AF37) sparingly: deltas, today, accents. No emoji.
+
+import React, { useState, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -6,1289 +27,810 @@ import {
   ScrollView,
   TouchableOpacity,
   ActivityIndicator,
-  Dimensions,
   RefreshControl,
-  Platform,
-  Modal,
-  TextInput,
   Alert,
-  KeyboardAvoidingView,
-  Image,
+  Platform,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { BarChart, PieChart } from 'react-native-chart-kit';
-import { LineChart } from 'react-native-gifted-charts';
-import { LinearGradient } from 'expo-linear-gradient';
-import { useTheme } from '../context/ThemeContext';
-import { supabase } from '../supabaseClient';
-import { BodyPartTrackingService } from '../services/BodyPartTrackingService';
 import { useFocusEffect } from '@react-navigation/native';
-import { useStatsData } from '../hooks/useStatsData';
-// SundayStrategistCard removed in favor of StrategyReview substitution
-import AppCard from '../components/shared/AppCard';
-import StrategyReview from '../components/AiCoach/StrategyReview';
-import { SundayStrategistService } from '../services/SundayStrategistService';
-import { AchievementService, ACHIEVEMENTS } from '../services/AchievementService';
+import { useTheme } from '../context/ThemeContext';
 import { useUser } from '../context/UserContext';
-import CachedImage from '../components/shared/CachedImage';
+import { supabase } from '../supabaseClient';
+import { SundayStrategistService } from '../services/SundayStrategistService';
 
-const { width } = Dimensions.get('window');
-const screenWidth = width;
+const GOLD = '#D4AF37';
 
-export default function StatsScreen() {
-  const { isDarkMode, colors } = useTheme();
+// ── Date helpers (local, never UTC — matches CoachScreen's localToday) ───────
 
-  const insets = useSafeAreaInsets();
-  const { stats, achievements: userAchievements, badgesProgress, refreshData, loading, devPremiumOverride } = useUser();
+function localDateStr(d) {
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+function startOfDay(d) {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  return x;
+}
+
+// Training weeks run Monday → Sunday.
+function startOfWeek(d) {
+  const x = startOfDay(d);
+  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+  return x;
+}
+
+function addDays(d, n) {
+  const x = new Date(d);
+  x.setDate(x.getDate() + n);
+  return x;
+}
+
+// "2026-06-15" → "15 Jun". Tolerates garbage → null.
+function fmtShortDate(s) {
+  if (typeof s !== 'string' || !s) return null;
+  const d = new Date(`${s.slice(0, 10)}T00:00:00`);
+  if (isNaN(d.getTime())) return null;
+  return `${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'short' })}`;
+}
+
+// ── Logged-set helpers (client mirror of _shared/exercise_state.ts) ─────────
+// last_logged / prev_logged / best_logged are shape-tolerant jsonb; scan the
+// same weight keys in the same priority order as the backend fold helper.
+
+const WEIGHT_KEYS = ['top_weight', 'weight', 'load_kg', 'weight_kg', 'kg'];
+
+function weightOf(entry) {
+  if (entry == null) return null;
+  if (typeof entry === 'number') return Number.isFinite(entry) ? entry : null;
+  if (typeof entry === 'string') {
+    const n = parseFloat(entry.replace(/[^\d.\-]/g, ''));
+    return Number.isFinite(n) ? n : null;
+  }
+  if (typeof entry !== 'object') return null;
+  for (const k of WEIGHT_KEYS) {
+    if (!(k in entry)) continue;
+    const v = weightOf(entry[k]);
+    if (v != null) return v;
+  }
+  return null;
+}
+
+function trimNum(n) {
+  return String(Math.round(n * 10) / 10);
+}
+
+// Compact render: {"top_weight":18,"reps":8} → "18kg × 8". Null when nothing usable.
+function formatLogged(entry) {
+  if (entry == null) return null;
+  if (typeof entry === 'string') return entry.length > 0 ? entry : null;
+  if (typeof entry === 'number') return `${trimNum(entry)}kg`;
+  if (typeof entry !== 'object') return null;
+  const w = weightOf(entry);
+  const reps = entry.reps != null ? entry.reps : entry.rep;
+  const repsStr = typeof reps === 'number' || (typeof reps === 'string' && reps) ? String(reps) : null;
+  if (w != null && repsStr) return `${trimNum(w)}kg × ${repsStr}`;
+  if (w != null) return `${trimNum(w)}kg`;
+  if (repsStr) return `× ${repsStr}`;
+  return null;
+}
+
+// Weeks until a deadline, 1 decimal (mirrors the backend's weeksTo). Null-safe.
+function weeksLeft(deadline) {
+  if (typeof deadline !== 'string' || !deadline) return null;
+  const ms = Date.parse(`${deadline.slice(0, 10)}T00:00:00`) - startOfDay(new Date()).getTime();
+  if (Number.isNaN(ms)) return null;
+  return Math.round((ms / 604800000) * 10) / 10;
+}
+
+// Positional split lookup: today's focus = split[(today − week_anchor_date) mod len]
+// (formula from the agent_program_state migration comment).
+function computeTodayFocus(program) {
+  try {
+    const split = Array.isArray(program?.split) ? program.split : [];
+    if (split.length === 0) return null;
+    const anchorStr = typeof program?.week_anchor_date === 'string' ? program.week_anchor_date : null;
+    const anchor = anchorStr ? new Date(`${anchorStr.slice(0, 10)}T00:00:00`) : null;
+    if (!anchor || isNaN(anchor.getTime())) {
+      return typeof split[0] === 'string' ? split[0] : null;
+    }
+    const days = Math.floor((startOfDay(new Date()).getTime() - anchor.getTime()) / 86400000);
+    const idx = ((days % split.length) + split.length) % split.length;
+    return typeof split[idx] === 'string' ? split[idx] : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// ── Quiet fetch: any error → null, never a throw ─────────────────────────────
+
+async function quietSelect(label, run) {
+  try {
+    const { data, error } = await run();
+    if (error) {
+      console.warn(`[StatsScreen] ${label} fetch error:`, error.message);
+      return null;
+    }
+    return data;
+  } catch (err) {
+    console.warn(`[StatsScreen] ${label} fetch threw:`, err?.message || err);
+    return null;
+  }
+}
+
+export default function StatsScreen({ navigation }) {
+  const { colors, isDarkMode } = useTheme();
+  const { devPremiumOverride } = useUser();
+
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [activeTab, setActiveTab] = useState('nutrition');
+  const [reviewRunning, setReviewRunning] = useState(false);
 
-  // Weekly Review State
-  const [weeklyReview, setWeeklyReview] = useState(null);
-  const [selectedBadge, setSelectedBadge] = useState(null);
+  // Section data — null means "read failed / nothing yet"; each renders quietly.
+  const [weekStats, setWeekStats] = useState({ done: 0, planned: 0, streak: 0 });
+  const [program, setProgram] = useState(null);
+  const [exercises, setExercises] = useState([]);
+  const [readiness, setReadiness] = useState([]); // oldest → newest
+  const [weekEpisodes, setWeekEpisodes] = useState([]);
+  const [monthEpisode, setMonthEpisode] = useState(null);
+  const [goals, setGoals] = useState([]);
+  const [nutritionDays, setNutritionDays] = useState(null);
 
-  // Refresh data on focus
+  const aliveRef = useRef(true);
+
+  const loadAll = useCallback(async () => {
+    const today = new Date();
+    const weekStart = startOfWeek(today);
+    const weekEnd = addDays(weekStart, 6);
+    const streakFloor = addDays(startOfDay(today), -60);
+    const nutritionFloor = addDays(startOfDay(today), -13); // today + 13 back = 14 days
+
+    const [cards, prog, exState, ready, episodes, goalRows, meals] = await Promise.all([
+      // 1. Week strip + streak: one 60-day card window covers both.
+      quietSelect('cards', () =>
+        supabase
+          .from('agent_workout_cards')
+          .select('card_date, status')
+          .gte('card_date', localDateStr(streakFloor))
+          .lte('card_date', localDateStr(weekEnd)),
+      ),
+      quietSelect('program state', () =>
+        supabase
+          .from('agent_program_state')
+          .select('split, week_anchor_date, current_week, program_length_weeks, phase_name, plan_exists')
+          .eq('status', 'active')
+          .maybeSingle(),
+      ),
+      // 2. Progression — most recently trained first.
+      quietSelect('exercise state', () =>
+        supabase
+          .from('agent_exercise_state')
+          .select('canonical_id, display_name, last_logged, prev_logged, best_logged, last_seen_date')
+          .order('last_seen_date', { ascending: false })
+          .limit(12),
+      ),
+      // 3. Readiness — last 14 check-ins.
+      quietSelect('readiness', () =>
+        supabase
+          .from('readiness_check')
+          .select('check_date, soreness, joint_stiffness, sleep_energy')
+          .order('check_date', { ascending: false })
+          .limit(14),
+      ),
+      // 4. Episodes — enough rows to split into 4 weeks + latest month.
+      quietSelect('episodes', () =>
+        supabase
+          .from('agent_episodes')
+          .select('id, period_type, period_start, period_end, summary')
+          .order('period_start', { ascending: false })
+          .limit(10),
+      ),
+      // 5. Goals — active only, oldest first (primary goal first), max 4.
+      quietSelect('goals', () =>
+        supabase
+          .from('agent_goals')
+          .select('goal_text, deadline')
+          .eq('status', 'active')
+          .order('created_at', { ascending: true })
+          .limit(4),
+      ),
+      // 6. Nutrition, one line: distinct local dates logged in the last 14 days.
+      quietSelect('meals', () =>
+        supabase
+          .from('meal_history')
+          .select('created_at')
+          .gte('created_at', nutritionFloor.toISOString())
+          .limit(500),
+      ),
+    ]);
+
+    if (!aliveRef.current) return;
+
+    // ── Fold: week counts + streak ──
+    const safeCards = Array.isArray(cards) ? cards.filter((c) => c && typeof c.card_date === 'string') : [];
+    const weekStartStr = localDateStr(weekStart);
+    const weekEndStr = localDateStr(weekEnd);
+    const thisWeek = safeCards.filter(
+      (c) => c.card_date >= weekStartStr && c.card_date <= weekEndStr && c.status !== 'skipped',
+    );
+    const doneDates = new Set(safeCards.filter((c) => c.status === 'done').map((c) => c.card_date));
+    let streak = 0;
+    let cursor = startOfDay(today);
+    if (!doneDates.has(localDateStr(cursor))) cursor = addDays(cursor, -1); // today not done ≠ broken
+    while (doneDates.has(localDateStr(cursor))) {
+      streak += 1;
+      cursor = addDays(cursor, -1);
+    }
+    setWeekStats({
+      done: thisWeek.filter((c) => c.status === 'done').length,
+      planned: thisWeek.length,
+      streak,
+    });
+
+    setProgram(prog || null);
+    setExercises(Array.isArray(exState) ? exState.filter((e) => e && e.display_name) : []);
+    setReadiness(Array.isArray(ready) ? [...ready].reverse() : []); // oldest → newest for the trend
+
+    const eps = Array.isArray(episodes) ? episodes.filter((e) => e && e.summary) : [];
+    setWeekEpisodes(eps.filter((e) => e.period_type === 'week').slice(0, 4));
+    setMonthEpisode(eps.find((e) => e.period_type === 'month') || null);
+
+    setGoals(Array.isArray(goalRows) ? goalRows.filter((g) => g && g.goal_text) : []);
+
+    if (Array.isArray(meals)) {
+      const days = new Set();
+      meals.forEach((m) => {
+        if (!m?.created_at) return;
+        const d = new Date(m.created_at);
+        if (!isNaN(d.getTime())) days.add(localDateStr(d));
+      });
+      setNutritionDays(days.size);
+    } else {
+      setNutritionDays(null); // read failed → render the "not tracked" line
+    }
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
-      checkWeeklyStrategy();
-      // Optional: Refresh local data if stale
-      refreshData({ silent: true });
-    }, [])
+      aliveRef.current = true;
+      (async () => {
+        await loadAll();
+        if (aliveRef.current) setLoading(false);
+      })();
+      return () => {
+        aliveRef.current = false;
+      };
+    }, [loadAll]),
   );
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await Promise.all([
-      refreshData({ silent: false }), // Pull to refresh should show its own spinner (handled by RefreshControl here)
-      checkWeeklyStrategy()
-    ]);
-    setRefreshing(false);
+    await loadAll();
+    if (aliveRef.current) setRefreshing(false);
   };
 
-  const checkWeeklyStrategy = async (force = false) => {
+  // ── Manual weekly review (kept from the old screen — intentionally manual).
+  // The Sunday Strategist force path is unchanged; we just relocate its button.
+  const runWeeklyReview = async () => {
+    if (reviewRunning) return;
+    setReviewRunning(true);
     try {
-      if (force) {
-        Alert.alert("Generating Strategy", "Analyzing your week... this may take a moment.");
-      }
-      const { review } = await SundayStrategistService.checkAndRunSundayAnalysis(force, devPremiumOverride);
-      if (review) {
-        setWeeklyReview(review);
-        if (force) Alert.alert("Done", "New strategy generated.");
-      }
+      Alert.alert('Weekly review', 'Analyzing your week — this may take a moment.');
+      await SundayStrategistService.checkAndRunSundayAnalysis(true, devPremiumOverride);
+      await loadAll();
     } catch (e) {
-      console.error("Failed to check weekly strategy:", e);
-      if (force) Alert.alert("Error", "Failed to generate strategy.");
+      console.warn('[StatsScreen] weekly review failed:', e?.message || e);
+      Alert.alert('Weekly review', 'Could not generate a review right now.');
+    } finally {
+      if (aliveRef.current) setReviewRunning(false);
     }
   };
 
-  // Weight input modal state
-  const [showWeightModal, setShowWeightModal] = useState(false);
-  const [showHistoryModal, setShowHistoryModal] = useState(false);
-  const [weightInput, setWeightInput] = useState('');
-  const [editingWeight, setEditingWeight] = useState(null); // Track which entry is being edited
+  // ── Shared bits ──
 
-
-  const handleAddWeight = async () => {
-    const weight = parseFloat(weightInput);
-    if (isNaN(weight) || weight <= 0) {
-      Alert.alert('Invalid Input', 'Weight must be a positive number.');
-      return;
-    }
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
-
-      if (editingWeight) {
-        // UPDATE EXISTING
-        const { error: updateError } = await supabase
-          .from('bodyweights')
-          .update({ weight: weight })
-          .eq('weight_id', editingWeight.weight_id);
-
-        if (updateError) throw updateError;
-        Alert.alert("Success", "Weight updated.");
-      } else {
-        // INSERT NEW
-        const { error: insertError } = await supabase
-          .from('bodyweights')
-          .insert({ user_id: user.id, weight: weight, timestamp: new Date().toISOString() });
-
-        if (insertError) throw insertError;
-
-        // Update profile current weight if it's the latest
-        const { error: profileError } = await supabase.from('user_profiles').update({ weight: weight }).eq('user_id', user.id);
-        if (profileError) console.error("Profile update error", profileError);
-      }
-
-      setShowWeightModal(false);
-      setWeightInput('');
-      setEditingWeight(null);
-
-      // Refresh
-      onRefresh();
-    } catch (e) {
-      console.error("Save weight error:", e);
-      Alert.alert("Error", "Could not save weight: " + (e.message || "Unknown error"));
-    }
+  const cardStyle = {
+    backgroundColor: isDarkMode ? '#222222' : '#FFFFFF',
+    borderColor: isDarkMode ? 'rgba(255,255,255,0.1)' : colors.border,
   };
+  const hairline = isDarkMode ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)';
 
-  const deleteWeight = async (id) => {
-    Alert.alert(
-      "Delete Entry",
-      "Are you sure you want to delete this weight log?",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Delete",
-          style: "destructive",
-          onPress: async () => {
-            try {
-              const { error } = await supabase.from('bodyweights').delete().eq('weight_id', id);
-              if (error) throw error;
-              onRefresh();
-            } catch (e) {
-              Alert.alert("Error", "Failed to delete entry.");
-            }
-          }
-        }
-      ]
+  const SectionHeader = ({ label }) => (
+    <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>{label}</Text>
+  );
+
+  const EmptyLine = ({ text }) => (
+    <Text style={[styles.emptyLine, { color: colors.textSecondary }]}>{text}</Text>
+  );
+
+  // ── 1. This week strip ──
+
+  const renderWeekStrip = () => {
+    const todayFocus = computeTodayFocus(program);
+    const weekLine =
+      program?.plan_exists && program?.current_week && program?.program_length_weeks
+        ? `wk ${program.current_week}/${program.program_length_weeks}`
+        : null;
+    const focusSub = program?.phase_name || weekLine || 'no plan yet';
+    return (
+      <View style={styles.tileRow}>
+        <View style={[styles.tile, cardStyle]}>
+          <Text style={[styles.tileValue, { color: colors.text }]}>
+            {weekStats.done}
+            <Text style={[styles.tileValueDim, { color: colors.textSecondary }]}> / {weekStats.planned}</Text>
+          </Text>
+          <Text style={[styles.tileLabel, { color: colors.textSecondary }]}>Sessions</Text>
+        </View>
+        <View style={[styles.tile, cardStyle]}>
+          <Text style={[styles.tileValue, { color: weekStats.streak > 0 ? GOLD : colors.text }]}>
+            {weekStats.streak}
+            <Text style={[styles.tileValueDim, { color: colors.textSecondary }]}>d</Text>
+          </Text>
+          <Text style={[styles.tileLabel, { color: colors.textSecondary }]}>Streak</Text>
+        </View>
+        <View style={[styles.tile, cardStyle]}>
+          <Text style={[styles.tileValue, { color: colors.text }]} numberOfLines={1}>
+            {todayFocus || '—'}
+          </Text>
+          <Text style={[styles.tileLabel, { color: colors.textSecondary }]} numberOfLines={1}>
+            {focusSub}
+          </Text>
+        </View>
+      </View>
     );
   };
 
-  const openEditModal = (entry) => {
-    setEditingWeight(entry);
-    setWeightInput(entry.weight.toString());
-    setShowHistoryModal(false);
-    setTimeout(() => setShowWeightModal(true), 500); // Small delay to allow modal transition
+  // ── 2. Progression (the hero) ──
+
+  const renderDelta = (ex) => {
+    const lastW = weightOf(ex?.last_logged);
+    const prevW = weightOf(ex?.prev_logged);
+    if (lastW != null && prevW != null && lastW > prevW) {
+      return <Text style={[styles.deltaText, { color: GOLD }]}>{`▲ ${trimNum(lastW - prevW)}`}</Text>;
+    }
+    if (lastW != null && prevW != null && lastW < prevW) {
+      return <Text style={[styles.deltaText, { color: colors.textSecondary }]}>{`▼ ${trimNum(prevW - lastW)}`}</Text>;
+    }
+    return <Text style={[styles.deltaText, { color: colors.textSecondary }]}>{'▬'}</Text>;
   };
 
-  // --- RENDERERS ---
-
-  const renderTabs = () => (
-    <View style={[
-      styles.tabPillContainer,
-      {
-        backgroundColor: isDarkMode ? colors.card : '#E5E5EA',
-        borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : colors.border,
-      }
-    ]}>
-      <TouchableOpacity
-        style={[styles.tabPill, activeTab === 'nutrition' && styles.tabPillActive]}
-        onPress={() => setActiveTab('nutrition')}
-      >
-        <Text style={[styles.tabText, activeTab === 'nutrition' && styles.tabTextActive]}>NUTRITION</Text>
-      </TouchableOpacity>
-      <TouchableOpacity
-        style={[styles.tabPill, activeTab === 'gym' && styles.tabPillActive]}
-        onPress={() => setActiveTab('gym')}
-      >
-        <Text style={[styles.tabText, activeTab === 'gym' && styles.tabTextActive]}>GYM</Text>
-      </TouchableOpacity>
-      <TouchableOpacity
-        style={[styles.tabPill, activeTab === 'milestones' && styles.tabPillActive]}
-        onPress={() => setActiveTab('milestones')}
-      >
-        <Text style={[styles.tabText, activeTab === 'milestones' && styles.tabTextActive]}>MILESTONES</Text>
-      </TouchableOpacity>
-    </View>
-  );
-
-  const renderNutritionView = () => {
-    // FILTER: Last 3 Months
-    const threeMonthsAgo = new Date();
-    threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
-
-    const filteredWeights = stats.bodyWeights.filter(w => new Date(w.timestamp) >= threeMonthsAgo);
-
-    // Prepare data for Gifted Charts
-    // Prepare data for Gifted Charts
-    let lastMonth = '';
-    const chartData = filteredWeights.map(w => {
-      const date = new Date(w.timestamp);
-      const month = date.toLocaleDateString('en-US', { month: 'short' });
-      const label = month !== lastMonth ? month : '';
-      if (month !== lastMonth) lastMonth = month;
-
-      return {
-        value: w.weight,
-        label: label,
-        dataPointText: w.weight.toString(),
-      };
-    });
-
-    // Fallback if no data
-    if (chartData.length === 0) {
-      chartData.push({ value: 0, label: 'Now' });
-    }
-
-    // Y-AXIS SCALING: Min - 5, Max + 5 based on visible data
-    let minWeight = Infinity;
-    let maxWeight = -Infinity;
-
-    if (filteredWeights.length > 0) {
-      filteredWeights.forEach(w => {
-        const val = parseFloat(w.weight);
-        if (!isNaN(val)) {
-          if (val < minWeight) minWeight = val;
-          if (val > maxWeight) maxWeight = val;
-        }
-      });
-    } else {
-      minWeight = 0;
-      maxWeight = 100;
-    }
-
-    const yAxisOffset = Math.max(0, Math.floor(minWeight - 1));
-    const targetMax = Math.ceil(maxWeight + 1);
-    const range = targetMax - yAxisOffset;
-    const stepValue = range / 4;
-
-    // Calculate statistics from ONLY the data shown in the graph
-    const calculateStats = () => {
-      const validWeights = stats.bodyWeights.filter(w => w && w.weight && w.weight > 0).map(w => w.weight);
-
-      if (validWeights.length === 0) {
-        return { lowest: 0, highest: 0, median: 0 };
-      }
-
-      const sorted = [...validWeights].sort((a, b) => a - b);
-      const lowest = sorted[0];
-      const highest = sorted[sorted.length - 1];
-      const mid = Math.floor(sorted.length / 2);
-      const median = sorted.length % 2 === 0
-        ? (sorted[mid - 1] + sorted[mid]) / 2
-        : sorted[mid];
-      return { lowest, highest, median };
-    };
-
-    const weightStats = calculateStats();
-
+  const renderProgressionRow = (ex, i) => {
+    const last = formatLogged(ex?.last_logged);
+    const best = formatLogged(ex?.best_logged);
+    const bestDate = fmtShortDate(ex?.best_logged?.date);
     return (
-      <View>
-        {/* HERO CHART - "THE PULSE" */}
-        <LinearGradient
-          colors={isDarkMode ? ['#333333', '#222222'] : ['#FFFFFF', '#FFFFFF']}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={[
-            styles.heroChartContainer,
-            {
-              borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : colors.border,
-            }
-          ]}
-        >
-          <View style={styles.heroChartHeader}>
-            <View>
-              <Text style={[styles.heroChartLabel, { color: colors.textSecondary }]}>CURRENT WEIGHT</Text>
-              <Text style={[styles.heroChartValue, { color: colors.text }]}>
-                {stats.bodyWeights[stats.bodyWeights.length - 1]?.weight || 0}<Text style={[styles.unitBig, { color: colors.textSecondary }]}>kg</Text>
-              </Text>
-              <Text style={[styles.heroChartSubLabel, { color: colors.textSecondary }]}>Last 3 Months</Text>
-            </View>
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              {/* HISTORY BUTTON */}
-              <TouchableOpacity
-                style={styles.addWeightButtonWrapper}
-                onPress={() => setShowHistoryModal(true)}
-              >
-                <View style={[styles.addWeightButtonGradient, { backgroundColor: isDarkMode ? '#333' : '#E5E5EA' }]}>
-                  <Ionicons name="list" size={20} color={isDarkMode ? '#FFF' : '#000'} />
-                </View>
-              </TouchableOpacity>
-
-              {/* ADD BUTTON */}
-              <TouchableOpacity
-                style={styles.addWeightButtonWrapper}
-                onPress={() => setShowWeightModal(true)}
-              >
-                <LinearGradient
-                  colors={['#D4AF37', '#BF953F']}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={styles.addWeightButtonGradient}
-                >
-                  <Ionicons name="add" size={24} color="#1A1A1A" />
-                </LinearGradient>
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          <View style={{ marginTop: 10, marginLeft: 0 }}>
-            <LineChart
-              areaChart
-              curved
-              data={chartData}
-              height={180}
-              width={screenWidth - 20}
-              hideDataPoints
-              spacing={16}
-              initialSpacing={10}
-              yAxisOffset={yAxisOffset}
-              stepValue={stepValue}
-              yAxisTextStyle={{ color: colors.textSecondary, fontSize: 9, marginLeft: -2 }}
-              xAxisLabelTextStyle={{ color: colors.textSecondary, fontSize: 10, width: 80, marginLeft: -30 }}
-              color="#D4AF37"
-              thickness={2}
-              startFillColor="#D4AF37"
-              endFillColor="#D4AF37"
-              startOpacity={0.3}
-              endOpacity={0.05}
-              noOfSections={4}
-              yAxisColor="transparent"
-              xAxisColor="transparent"
-              rulesColor={isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)'}
-              rulesType="solid"
-              hideRules={false}
-              yAxisLabelSuffix="kg"
-              pointerConfig={{
-                pointerStripHeight: 160,
-                pointerStripColor: '#D4AF37',
-                pointerStripWidth: 2,
-                pointerColor: '#D4AF37',
-                radius: 6,
-                pointerLabelWidth: 100,
-                pointerLabelHeight: 90,
-                activatePointersOnLongPress: false,
-                autoAdjustPointerLabelPosition: false,
-                pointerLabelComponent: items => {
-                  const item = items[0];
-                  return (
-                    <View
-                      style={{
-                        height: 90,
-                        width: 100,
-                        justifyContent: 'center',
-                        marginTop: -30,
-                        marginLeft: -40,
-                      }}>
-                      <View style={{ paddingHorizontal: 14, paddingVertical: 6, borderRadius: 16, backgroundColor: '#D4AF37' }}>
-                        <Text style={{ fontWeight: 'bold', textAlign: 'center', color: '#FFF', fontSize: 16 }}>
-                          {item.value}kg
-                        </Text>
-                        <Text style={{ textAlign: 'center', color: '#FFF', fontSize: 10, marginTop: 2 }}>
-                          {item.label}
-                        </Text>
-                      </View>
-                    </View>
-                  );
-                },
-              }}
-            />
-          </View>
-
-          {/* Weight Statistics */}
-          {
-            weightStats.lowest > 0 && (
-              <View style={styles.weightStatsContainer}>
-                <View style={styles.weightStatItem}>
-                  <Text style={[styles.weightStatLabel, { color: colors.textSecondary }]}>Lowest</Text>
-                  <Text style={[styles.weightStatValue, { color: colors.text }]}>
-                    {weightStats.lowest.toFixed(1)}<Text style={[styles.weightStatUnit, { color: colors.textSecondary }]}>kg</Text>
-                  </Text>
-                </View>
-                <View style={styles.weightStatItem}>
-                  <Text style={[styles.weightStatLabel, { color: colors.textSecondary }]}>Median</Text>
-                  <Text style={[styles.weightStatValue, { color: colors.text }]}>
-                    {weightStats.median.toFixed(1)}<Text style={[styles.weightStatUnit, { color: colors.textSecondary }]}>kg</Text>
-                  </Text>
-                </View>
-                <View style={styles.weightStatItem}>
-                  <Text style={[styles.weightStatLabel, { color: colors.textSecondary }]}>Highest</Text>
-                  <Text style={[styles.weightStatValue, { color: colors.text }]}>
-                    {weightStats.highest.toFixed(1)}<Text style={[styles.weightStatUnit, { color: colors.textSecondary }]}>kg</Text>
-                  </Text>
-                </View>
-              </View>
-            )
-          }
-        </LinearGradient >
-
-        {/* NEW STATS */}
-        < View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 16 }
-        }>
-          <AppCard title="Consistency" icon="calendar" style={{ flex: 1, marginRight: 8 }}>
-            <View style={{ alignItems: 'center' }}>
-              <Text style={{ fontSize: 24, fontWeight: 'bold', color: colors.text }}>{stats.consistencyScore}%</Text>
-              <Text style={{ fontSize: 12, color: colors.textSecondary }}>Last 30 Days</Text>
-            </View>
-          </AppCard>
-          <AppCard title="Weekly Avg" icon="restaurant" style={{ flex: 1, marginLeft: 8 }}>
-            <View style={{ alignItems: 'center' }}>
-              <Text style={{ fontSize: 24, fontWeight: 'bold', color: colors.text }}>{stats.weeklyAverages?.calories || 0}</Text>
-              <Text style={{ fontSize: 12, color: colors.textSecondary }}>kcal/day</Text>
-              <View style={{ flexDirection: 'row', marginTop: 8, gap: 8 }}>
-                <Text style={{ fontSize: 10, color: '#4ECDC4' }}>P: {stats.weeklyAverages?.protein || 0}</Text>
-                <Text style={{ fontSize: 10, color: '#FF6B6B' }}>C: {stats.weeklyAverages?.carbs || 0}</Text>
-                <Text style={{ fontSize: 10, color: '#FFD93D' }}>F: {stats.weeklyAverages?.fat || 0}</Text>
-              </View>
-            </View>
-          </AppCard>
-        </View >
-
-        <AppCard title="Top Meals" icon="restaurant" style={{ marginTop: 0 }}>
-          {stats.topMeals.map((meal, index) => (
-            <View key={index} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: index < stats.topMeals.length - 1 ? 1 : 0, borderBottomColor: colors.border }}>
-              <Text style={{ color: colors.text, flex: 1 }}>{meal.name}</Text>
-              <Text style={{ color: colors.textSecondary }}>{meal.count}x</Text>
-            </View>
-          ))}
-        </AppCard>
-      </View >
+      <View
+        key={ex?.canonical_id || `${ex?.display_name}-${i}`}
+        style={[styles.progRow, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: hairline }]}
+      >
+        <View style={{ flex: 1, paddingRight: 8 }}>
+          <Text style={[styles.progName, { color: colors.text }]} numberOfLines={1}>
+            {ex?.display_name || 'Exercise'}
+          </Text>
+          {best ? (
+            <Text style={[styles.progBest, { color: colors.textSecondary }]} numberOfLines={1}>
+              best {best}
+              {bestDate ? ` · ${bestDate}` : ''}
+            </Text>
+          ) : null}
+        </View>
+        <View style={styles.progRight}>
+          <Text style={[styles.progLast, { color: colors.text }]}>{last || '—'}</Text>
+          {renderDelta(ex)}
+        </View>
+      </View>
     );
   };
 
-  const renderGymView = () => (
-    <View>
-      {/* HERO METRIC: BODY PART SPLIT */}
-      <LinearGradient
-        colors={isDarkMode ? ['#333333', '#222222'] : ['#FFFFFF', '#FFFFFF']}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={[
-          styles.goldHeroCard,
-          {
-            borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : colors.border,
-            ...(isDarkMode ? {} : {
-              shadowColor: '#000',
-              shadowOffset: { width: 0, height: 2 },
-              shadowOpacity: 0.08,
-              shadowRadius: 12,
-              elevation: 3,
-            }),
-          }
-        ]}
-      >
-        <View style={styles.goldHeroContent}>
-          <Text style={[styles.goldHeroLabel, { color: colors.textSecondary }]}>BODY PART SPLIT (Last 30 Days)</Text>
-          {stats?.bodyPartSplit?.length > 0 ? (
-            <PieChart
-              data={stats.bodyPartSplit}
-              width={screenWidth - 48}
-              height={200}
-              chartConfig={{
-                color: (opacity = 1) => `rgba(255, 255, 255, ${opacity})`,
-              }}
-              accessor={"population"}
-              backgroundColor={"transparent"}
-              paddingLeft={"15"}
-              center={[10, 0]}
-              absolute
-            />
-          ) : (
-            <Text style={{ color: colors.textSecondary, marginTop: 20, textAlign: 'center' }}>No recent workout data</Text>
-          )}
-        </View>
-      </LinearGradient>
-
-      {/* WEEKLY FREQUENCY */}
-      <AppCard title="Weekly Frequency" icon="fitness" style={{ marginTop: 16 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-          <View>
-            <Text style={{ fontSize: 32, fontWeight: 'bold', color: colors.text }}>
-              {stats.restDayBalance.weeklyWorkoutCount || 0}
-            </Text>
-            <Text style={{ fontSize: 12, color: colors.textSecondary }}>Workouts / Week</Text>
-          </View>
-          <View style={{ alignItems: 'flex-end' }}>
-            <Text style={{ fontSize: 14, color: colors.text, fontWeight: '600' }}>
-              {stats.restDayBalance.totalWorkouts || 0} Total
-            </Text>
-            <Text style={{ fontSize: 12, color: colors.textSecondary }}>Last 30 Days</Text>
-          </View>
-        </View>
-      </AppCard>
-
-      {/* PR LEADERBOARD */}
-      <Text style={[styles.sectionHeader, { color: '#D4AF37' }]}>RECORDS</Text>
-      <LinearGradient
-        colors={isDarkMode ? ['#333333', '#222222'] : ['#FFFFFF', '#FFFFFF']}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={[
-          styles.leaderboard,
-          {
-            borderColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : colors.border,
-            ...(isDarkMode ? {} : {
-              shadowColor: '#000',
-              shadowOffset: { width: 0, height: 2 },
-              shadowOpacity: 0.05,
-              shadowRadius: 8,
-              elevation: 3,
-            }),
-          }
-        ]}
-      >
-        {['squat', 'bench', 'deadlift'].map((lift, i) => {
-          const record = stats.personalRecords && stats.personalRecords[lift];
-          const oneRepMax = record ? Math.round(record.oneRepMax) : 0;
-          const bestSet = record ? record.bestSet : null;
-
-          return (
-            <View key={lift} style={styles.leaderboardRow}>
-              <View style={[styles.rankBadge, { backgroundColor: isDarkMode ? '#222' : colors.border }]}>
-                <Text style={[styles.rankText, { color: isDarkMode ? '#666' : colors.textSecondary }]}>{i + 1}</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.leaderboardName, { color: colors.text }]}>{lift.toUpperCase()}</Text>
-                {bestSet && (
-                  <Text style={{ fontSize: 10, color: colors.textSecondary }}>
-                    Best: {bestSet.weight}kg × {bestSet.reps}
-                  </Text>
-                )}
-              </View>
-
-              <View style={{ width: 1, height: '80%', backgroundColor: isDarkMode ? '#444' : '#E0E0E0', marginHorizontal: 12 }} />
-
-              <View style={{ alignItems: 'flex-end' }}>
-                <Text style={[styles.leaderboardValue, { color: colors.text }]}>
-                  {oneRepMax > 0 ? oneRepMax : '-'} <Text style={styles.unit}>kg</Text>
-                </Text>
-                <Text style={{ fontSize: 10, color: '#D4AF37' }}>Est. 1RM</Text>
-              </View>
-            </View>
-          );
-        })}
-      </LinearGradient>
+  const renderProgression = () => (
+    <View style={[styles.card, cardStyle]}>
+      {exercises.length === 0 ? (
+        <EmptyLine text="No logged lifts yet — finish a session card with weights and this fills in." />
+      ) : (
+        exercises.map(renderProgressionRow)
+      )}
     </View>
   );
 
-  // Achievement loading effect
-  // Refresh achievements when switching to Milestones tab
-  useEffect(() => {
-    if (activeTab === 'milestones') {
-      refreshData();
-    }
-  }, [activeTab]);
+  // ── 3. Readiness trend ──
 
-  const renderMilestonesView = () => {
-    if (!badgesProgress) return <ActivityIndicator color="#D4AF37" />;
-
-    // Find next milestone
-    let nextBadge = null;
-    let nextProgress = null;
-    let maxPercent = -1;
-
-    // Create sorted list for display: Earned First
-    const allBadges = Object.values(ACHIEVEMENTS);
-    const sortedBadges = [...allBadges].sort((a, b) => {
-      const aEarned = userAchievements.some(ua => ua.achievement_key === a.key);
-      const bEarned = userAchievements.some(ua => ua.achievement_key === b.key);
-      // Sort Earned to Top
-      if (aEarned && !bEarned) return -1;
-      if (!aEarned && bEarned) return 1;
-      return 0; // Maintain order within groups
-    });
-
-    Object.values(ACHIEVEMENTS).forEach(ach => {
-      const isEarned = userAchievements.some(ua => ua.achievement_key === ach.key);
-      if (!isEarned) {
-        const prog = badgesProgress[ach.key] || { percent: 0, current: 0, target: ach.target };
-        if (prog.percent > maxPercent) {
-          maxPercent = prog.percent;
-          nextBadge = ach;
-          nextProgress = prog;
-        }
-      }
-    });
-
+  const renderReadinessMetric = (label, key) => {
+    const todayStr = localDateStr(new Date());
     return (
-      <View style={{ paddingBottom: 100 }}>
-        {/* Next Milestone Card */}
-        {nextBadge ? (
-          <View style={{ marginBottom: 24 }}>
-            <Text style={[styles.sectionHeader, { color: '#D4AF37', marginBottom: 12 }]}>NEXT MILESTONE</Text>
-            <LinearGradient
-              colors={isDarkMode ? ['#1A1A1A', '#222'] : ['#FFFFFF', '#F5F5F5']}
-              style={{
-                borderRadius: 16,
-                padding: 16,
-                flexDirection: 'row',
-                alignItems: 'center',
-                borderWidth: 1,
-                borderColor: isDarkMode ? '#333' : '#E0E0E0',
-                // Add shadow for light mode
-                ...(isDarkMode ? {} : {
-                  shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.1, shadowRadius: 4, elevation: 3
-                })
-              }}
-            >
-              <View style={{
-                width: 60, height: 60, borderRadius: 30, marginRight: 16,
-                justifyContent: 'center', alignItems: 'center',
-                shadowColor: '#D4AF37', shadowOpacity: 0.2, shadowRadius: 8
-              }}>
-                <CachedImage
-                  source={nextBadge.image}
-                  style={{ width: '100%', height: '100%', opacity: 0.8 }}
-                  contentFit="contain"
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 18, fontWeight: 'bold', color: colors.text, marginBottom: 4 }}>{nextBadge.title}</Text>
-                <Text style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 12 }}>{nextBadge.description}</Text>
-
-                {/* Progress Bar */}
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#D4AF37' }}>{nextProgress.percent}%</Text>
-                  <Text style={{ fontSize: 12, color: colors.textSecondary }}>{Math.round(nextProgress.current)} / {nextProgress.target}</Text>
-                </View>
-                <View style={{ height: 6, backgroundColor: isDarkMode ? '#111' : '#E5E5EA', borderRadius: 3, overflow: 'hidden' }}>
-                  <View style={{ width: `${nextProgress.percent}%`, height: '100%', backgroundColor: '#D4AF37' }} />
-                </View>
-              </View>
-            </LinearGradient>
-          </View>
-        ) : (
-          userAchievements.length > 0 && (
-            <View style={{ marginBottom: 24, alignItems: 'center', padding: 20 }}>
-              <Ionicons name="trophy" size={48} color="#D4AF37" />
-              <Text style={{ fontSize: 16, fontWeight: 'bold', color: colors.text, marginTop: 12 }}>All Milestones Complete!</Text>
-              <Text style={{ color: colors.textSecondary, textAlign: 'center', marginTop: 4 }}>You are unstoppable.</Text>
-            </View>
-          )
-        )}
-
-        <Text style={[styles.sectionHeader, { color: '#D4AF37' }]}>BADGES I'VE EARNED</Text>
-
-        <View style={[styles.achievementsGrid, { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 12 }]}>
-          {sortedBadges.map((achievement) => {
-            const earnedRecord = userAchievements.find(ua => ua.achievement_key === achievement.key);
-            const isEarned = !!earnedRecord;
-            const itemSize = (Dimensions.get('window').width - 60) / 3; // 3 per row considering padding
-
+      <View style={styles.readyRow} key={key}>
+        <Text style={[styles.readyLabel, { color: colors.textSecondary }]}>{label}</Text>
+        <View style={styles.readyBars}>
+          {readiness.map((r, i) => {
+            const v = typeof r?.[key] === 'number' ? Math.min(5, Math.max(1, r[key])) : null;
+            const isToday = r?.check_date === todayStr;
             return (
-              <TouchableOpacity
-                key={achievement.key}
-                style={{ alignItems: 'center', width: itemSize }}
-                onPress={() => setSelectedBadge({ ...achievement, isEarned })}
-              >
-                <View style={[styles.achievementIcon, {
-                  backgroundColor: 'transparent',
-                  height: itemSize,
-                  width: itemSize,
-                  // Add subtle glow if earned?
-                  shadowColor: isEarned ? achievement.color : 'transparent',
-                  shadowOpacity: isEarned ? 0.3 : 0,
-                  shadowRadius: 8,
-                }]}>
-                  <CachedImage
-                    source={achievement.image}
-                    style={{ width: '100%', height: '100%', opacity: isEarned ? 1 : 0.4 }}
-                    contentFit="contain"
-                  />
-                </View>
-                {/* No Text, No Tick - Brightness Only */}
-              </TouchableOpacity>
+              <View
+                key={r?.check_date || i}
+                style={[
+                  styles.readyBar,
+                  {
+                    height: v != null ? 4 + v * 3 : 3,
+                    backgroundColor: isToday
+                      ? GOLD
+                      : v != null
+                        ? isDarkMode
+                          ? 'rgba(255,255,255,0.3)'
+                          : 'rgba(0,0,0,0.25)'
+                        : isDarkMode
+                          ? 'rgba(255,255,255,0.1)'
+                          : 'rgba(0,0,0,0.08)',
+                  },
+                ]}
+              />
             );
           })}
         </View>
-
-        <AppCard title="About Milestones" icon="information-circle" style={{ marginTop: 40 }}>
-          <Text style={{ color: colors.textSecondary, lineHeight: 20 }}>
-            Tap on any badge to see details. Unlock badges by staying consistent.
-          </Text>
-        </AppCard>
-
-        {/* Badge Detail Modal */}
-        <Modal
-          visible={!!selectedBadge}
-          transparent={true}
-          animationType="fade"
-          onRequestClose={() => setSelectedBadge(null)}
-        >
-          <TouchableOpacity
-            style={styles.modalOverlay}
-            activeOpacity={1}
-            onPress={() => setSelectedBadge(null)}
-          >
-            <View style={[styles.modalContent, { backgroundColor: colors.card, alignItems: 'center', padding: 30 }]}>
-              {selectedBadge && (
-                <>
-                  <View style={{ width: 120, height: 120, marginBottom: 20 }}>
-                    <CachedImage
-                      source={selectedBadge.image}
-                      style={{ width: '100%', height: '100%', opacity: selectedBadge.isEarned ? 1 : 0.5 }}
-                      contentFit="contain"
-                    />
-                  </View>
-                  <Text style={{ fontSize: 24, fontWeight: 'bold', color: colors.text, marginBottom: 8, textAlign: 'center' }}>
-                    {selectedBadge.title}
-                  </Text>
-                  <Text style={{ fontSize: 16, color: colors.textSecondary, textAlign: 'center', marginBottom: 20 }}>
-                    {selectedBadge.description}
-                  </Text>
-
-                  <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: selectedBadge.isEarned ? 'rgba(21, 128, 61, 0.1)' : 'rgba(100, 100, 100, 0.1)', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20 }}>
-                    <Ionicons name={selectedBadge.isEarned ? "checkmark-circle" : "lock-closed"} size={20} color={selectedBadge.isEarned ? "#15803d" : colors.textSecondary} style={{ marginRight: 8 }} />
-                    <Text style={{ color: selectedBadge.isEarned ? "#15803d" : colors.textSecondary, fontWeight: '600' }}>
-                      {selectedBadge.isEarned ? "EARNED" : "LOCKED"}
-                    </Text>
-                  </View>
-                </>
-              )}
-            </View>
-          </TouchableOpacity>
-        </Modal>
       </View>
     );
   };
 
-
-
-  return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <View style={[styles.header, { paddingTop: insets.top + 10 }]}>
-        {renderTabs()}
-      </View>
-
-      <ScrollView
-        style={styles.content}
-        contentContainerStyle={{ paddingBottom: 120 }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { await onRefresh(); await checkWeeklyStrategy(); }} tintColor="#D4AF37" />}
-      >
-        {/* SUNDAY STRATEGIST */}
-        {/* SUNDAY STRATEGIST - Hide on Milestones */}
-        {activeTab !== 'milestones' && (
-          weeklyReview ? (
-            <StrategyReview
-              overview={weeklyReview.analysis_payload?.overview}
-              focusAreas={weeklyReview.analysis_payload?.focus_areas || []}
-            />
-          ) : (
-            <StrategyReview
-              title="Weekly Review"
-              overview="Complete 7 consistent days of hard work and good nutrition so we can analyze your performance and see what needs to improve."
-              focusAreas={[
-                "Log meals consistently",
-                "Track your workouts",
-                "Hit your calorie targets"
-              ]}
-              onRefresh={() => checkWeeklyStrategy(true)}
-            />
-          )
-        )}
-
-        {activeTab === 'nutrition' && renderNutritionView()}
-        {activeTab === 'gym' && renderGymView()}
-        {activeTab === 'milestones' && renderMilestonesView()}
-      </ScrollView>
-
-      {/* Weight Input Modal */}
-      <Modal
-        visible={showWeightModal}
-        transparent={true}
-        animationType="slide"
-        onRequestClose={() => setShowWeightModal(false)}
-      >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={[styles.modalOverlay, { backgroundColor: isDarkMode ? 'rgba(0, 0, 0, 0.9)' : 'rgba(0, 0, 0, 0.5)' }]}
-        >
-          <View style={[styles.modalContent, { backgroundColor: colors.background, borderTopColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : colors.border }]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: colors.text }]}>{editingWeight ? 'Edit Weight' : 'Log Weight'}</Text>
-              <TouchableOpacity onPress={() => { setShowWeightModal(false); setEditingWeight(null); setWeightInput(''); }}>
-                <Ionicons name="close" size={24} color={colors.text} />
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.modalBody}>
-              <TextInput
-                style={[styles.weightInput, { color: colors.text }]}
-                value={weightInput}
-                onChangeText={setWeightInput}
-                placeholder="0.0"
-                placeholderTextColor={colors.inputPlaceholder}
-                keyboardType="decimal-pad"
-                autoFocus={true}
-              />
-              <Text style={[styles.modalUnit, { color: colors.textSecondary }]}>KG</Text>
-            </View>
-
-            <TouchableOpacity style={styles.saveButton} onPress={handleAddWeight}>
-              <Text style={styles.saveButtonText}>SAVE ENTRY</Text>
-            </TouchableOpacity>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      {/* History Modal */}
-      <Modal
-        visible={showHistoryModal}
-        transparent={true}
-        animationType="slide"
-        onRequestClose={() => setShowHistoryModal(false)}
-      >
-        <View style={[styles.modalOverlay, { backgroundColor: isDarkMode ? 'rgba(0, 0, 0, 0.9)' : 'rgba(0, 0, 0, 0.5)' }]}>
-          <View style={[styles.modalContent, { backgroundColor: colors.background, height: '70%', borderTopColor: isDarkMode ? 'rgba(255, 255, 255, 0.1)' : colors.border }]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: colors.text }]}>Weight History</Text>
-              <TouchableOpacity onPress={() => setShowHistoryModal(false)}>
-                <Ionicons name="close" size={24} color={colors.text} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView style={styles.historyList}>
-              {stats.bodyWeights && [...stats.bodyWeights].reverse().map((entry, index) => (
-                <View key={index} style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  paddingVertical: 12,
-                  borderBottomWidth: 1,
-                  borderBottomColor: isDarkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)'
-                }}>
-                  <View>
-                    <Text style={{ color: colors.text, fontSize: 16, fontWeight: 'bold' }}>
-                      {entry.weight} kg
-                    </Text>
-                    <Text style={{ color: colors.textSecondary, fontSize: 12 }}>
-                      {new Date(entry.timestamp).toLocaleDateString()}
-                    </Text>
-                  </View>
-
-                  <View style={{ flexDirection: 'row', gap: 16 }}>
-                    <TouchableOpacity onPress={() => openEditModal(entry)}>
-                      <Ionicons name="pencil" size={20} color={colors.textSecondary} />
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => deleteWeight(entry.weight_id)}>
-                      <Ionicons name="trash-outline" size={20} color="#FF6B6B" />
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              ))}
-            </ScrollView>
+  const renderReadiness = () => (
+    <View style={[styles.card, cardStyle]}>
+      {readiness.length === 0 ? (
+        <EmptyLine text="No readiness check-ins yet — the coach asks each morning." />
+      ) : (
+        <View>
+          {renderReadinessMetric('Soreness', 'soreness')}
+          {renderReadinessMetric('Stiffness', 'joint_stiffness')}
+          {renderReadinessMetric('Energy', 'sleep_energy')}
+          <View style={styles.readyAxis}>
+            <Text style={[styles.readyAxisText, { color: colors.textSecondary }]}>
+              {fmtShortDate(readiness[0]?.check_date) || ''}
+            </Text>
+            <Text style={[styles.readyAxisText, { color: colors.textSecondary }]}>
+              {fmtShortDate(readiness[readiness.length - 1]?.check_date) || ''}
+            </Text>
           </View>
         </View>
-      </Modal>
+      )}
     </View>
+  );
+
+  // ── 4. Weekly reviews ──
+
+  const renderEpisode = (ep, distinct) => {
+    const range = [fmtShortDate(ep?.period_start), fmtShortDate(ep?.period_end)].filter(Boolean).join(' – ');
+    return (
+      <View
+        key={ep?.id || ep?.period_start}
+        style={[styles.card, cardStyle, distinct && { borderColor: 'rgba(212,175,55,0.45)' }]}
+      >
+        <View style={styles.episodeHeader}>
+          <Text style={[styles.episodeRange, { color: distinct ? GOLD : colors.textSecondary }]}>
+            {distinct ? `MONTH · ${range}` : range}
+          </Text>
+        </View>
+        <Text style={[styles.episodeSummary, { color: colors.text }]}>{ep?.summary || ''}</Text>
+      </View>
+    );
+  };
+
+  const renderReviews = () => (
+    <View>
+      {monthEpisode ? renderEpisode(monthEpisode, true) : null}
+      {weekEpisodes.length === 0 && !monthEpisode ? (
+        <View style={[styles.card, cardStyle]}>
+          <EmptyLine text="No weekly reviews yet — they appear after your first full week." />
+        </View>
+      ) : (
+        weekEpisodes.map((ep) => renderEpisode(ep, false))
+      )}
+      <TouchableOpacity
+        onPress={runWeeklyReview}
+        disabled={reviewRunning}
+        style={[styles.reviewButton, cardStyle, reviewRunning && { opacity: 0.5 }]}
+      >
+        {reviewRunning ? (
+          <ActivityIndicator size="small" color={GOLD} style={{ marginRight: 8 }} />
+        ) : (
+          <Ionicons name="refresh-outline" size={15} color={GOLD} style={{ marginRight: 8 }} />
+        )}
+        <Text style={[styles.reviewButtonText, { color: colors.text }]}>Run weekly review</Text>
+      </TouchableOpacity>
+    </View>
+  );
+
+  // ── 5. Goals ──
+
+  const renderGoals = () => (
+    <View style={[styles.card, cardStyle]}>
+      {goals.length === 0 ? (
+        <EmptyLine text="No active goals — set one with the coach." />
+      ) : (
+        goals.map((g, i) => {
+          const wl = weeksLeft(g?.deadline);
+          const deadline = fmtShortDate(g?.deadline);
+          return (
+            <View
+              key={`${g?.goal_text}-${i}`}
+              style={[styles.goalRow, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: hairline }]}
+            >
+              <Text style={[styles.goalText, { color: colors.text }]} numberOfLines={2}>
+                {g.goal_text}
+              </Text>
+              {deadline ? (
+                <View style={styles.goalMeta}>
+                  <Text style={[styles.goalDeadline, { color: colors.textSecondary }]}>{deadline}</Text>
+                  {wl != null ? (
+                    <Text style={[styles.goalWeeks, { color: wl <= 2 ? GOLD : colors.textSecondary }]}>
+                      {wl <= 0 ? 'due' : `${trimNum(wl)}w left`}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          );
+        })
+      )}
+    </View>
+  );
+
+  // ── 6. Nutrition, one line ──
+
+  const renderNutritionLine = () => {
+    const tracked = typeof nutritionDays === 'number' && nutritionDays > 0;
+    const line = tracked
+      ? `Nutrition: logged ${nutritionDays} of last 14 days.`
+      : "Nutrition: not tracked — coach assumes it's dialed in.";
+    const canNavigate = tracked && typeof navigation?.navigate === 'function';
+    const inner = (
+      <View style={styles.nutritionRow}>
+        <Text style={[styles.nutritionText, { color: colors.textSecondary }]}>{line}</Text>
+        {canNavigate ? <Ionicons name="chevron-forward" size={13} color={colors.textSecondary} /> : null}
+      </View>
+    );
+    if (!canNavigate) return inner;
+    return (
+      <TouchableOpacity onPress={() => navigation.navigate('Nutrition')} activeOpacity={0.6}>
+        {inner}
+      </TouchableOpacity>
+    );
+  };
+
+  // ── Screen ──
+
+  return (
+    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={['top']}>
+      <View style={[styles.topBar, { borderBottomColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)' }]}>
+        <Text style={[styles.topBarTitle, { color: colors.text }]}>Progress</Text>
+      </View>
+
+      {loading ? (
+        <View style={styles.loadingWrap}>
+          <ActivityIndicator color={GOLD} />
+        </View>
+      ) : (
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.scrollContent}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={GOLD} />}
+        >
+          <SectionHeader label="This week" />
+          {renderWeekStrip()}
+
+          <SectionHeader label="Progression" />
+          {renderProgression()}
+
+          <SectionHeader label="Readiness" />
+          {renderReadiness()}
+
+          <SectionHeader label="Weekly reviews" />
+          {renderReviews()}
+
+          <SectionHeader label="Goals" />
+          {renderGoals()}
+
+          {renderNutritionLine()}
+        </ScrollView>
+      )}
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  // BASE
   container: { flex: 1 },
-  centered: { justifyContent: 'center', alignItems: 'center' },
-  content: { paddingHorizontal: 10, paddingTop: 10 },
-
-  // HEADER
-  header: {
-    alignItems: 'center',
-    paddingBottom: 20,
-    zIndex: 10
-  },
-  screenTitle: {
-    fontSize: 16,
-    fontWeight: '900',
-    marginBottom: 16,
-    letterSpacing: 2,
-    textAlign: 'center',
-  },
-
-  // SLEEK TABS
-  tabPillContainer: {
-    flexDirection: 'row',
-    borderRadius: 30,
-    padding: 4,
-    borderWidth: 1,
-  },
-  tabPill: {
-    flex: 1,
+  topBar: {
+    paddingHorizontal: 16,
     paddingVertical: 10,
-    alignItems: 'center',
-    borderRadius: 20,
+    borderBottomWidth: 1,
   },
-  tabPillActive: {
-    backgroundColor: '#D4AF37',
-  },
-  tabText: {
-    fontWeight: 'bold',
-    color: '#AAAAAA',
-    fontSize: 12,
-    letterSpacing: 1,
-  },
-  tabTextActive: {
-    color: '#1A1A1A',
-  },
-
-  // SECTIONS
-  sectionHeader: {
-    fontSize: 12,
+  topBarTitle: {
+    fontSize: 17,
     fontWeight: '700',
-    color: '#D4AF37',
-    marginTop: 16,
-    marginBottom: 8,
-    letterSpacing: 1.5,
-    textTransform: 'uppercase',
   },
-
-  // NUTRITION: HERO CHART
-  heroChartContainer: {
-    marginBottom: 0,
-    paddingTop: 20,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.1)',
-    overflow: 'hidden',
-  },
-  heroChartHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    paddingHorizontal: 16,
-  },
-  heroChartLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 1,
-    marginBottom: 4,
-  },
-  heroChartValue: {
-    fontSize: 42,
-    fontWeight: '900',
-    letterSpacing: -1,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-  },
-  heroChartSubLabel: {
-    fontSize: 10,
-    fontWeight: '500',
-    marginTop: 2,
-    opacity: 0.7,
-  },
-  unitBig: { fontSize: 16, fontWeight: 'normal', marginLeft: 4 },
-  addWeightButtonWrapper: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    overflow: 'hidden',
-  },
-  addWeightButtonGradient: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  addWeightButtonInner: {
-    width: '100%',
-    height: '100%',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -2 },
-    shadowOpacity: 0.3,
-    shadowRadius: 4,
-    elevation: 4,
-  },
-  weightStatsContainer: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 20,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(255, 255, 255, 0.05)',
-    marginTop: 10,
-  },
-  weightStatItem: {
-    alignItems: 'center',
+  loadingWrap: {
     flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  weightStatLabel: {
-    fontSize: 10,
-    fontWeight: '600',
-    letterSpacing: 0.5,
-    marginBottom: 4,
-    textTransform: 'uppercase',
+  scrollContent: {
+    paddingHorizontal: 16,
+    paddingTop: 4,
+    paddingBottom: 120,
   },
-  weightStatValue: {
-    fontSize: 18,
+
+  sectionHeader: {
+    fontSize: 11,
     fontWeight: '700',
+    letterSpacing: 1.2,
+    textTransform: 'uppercase',
+    marginTop: 20,
+    marginBottom: 8,
+  },
+  emptyLine: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+
+  card: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 14,
+    marginBottom: 8,
+  },
+
+  // 1. Week strip
+  tileRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  tile: {
+    flex: 1,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 12,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+  },
+  tileValue: {
+    fontSize: 20,
+    fontWeight: '800',
     letterSpacing: -0.5,
   },
-  weightStatUnit: {
-    fontSize: 12,
-    fontWeight: 'normal',
-    marginLeft: 2,
-  },
-  chartStatsOverlay: {
-    position: 'absolute',
-    right: 20,
-    top: 10,
-    bottom: 10,
-    justifyContent: 'space-between',
-    alignItems: 'flex-end',
-  },
-  chartStatMarker: {
-    alignItems: 'flex-end',
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    minWidth: 50,
-  },
-  chartStatValue: {
+  tileValueDim: {
     fontSize: 14,
-    fontWeight: '700',
-    letterSpacing: -0.3,
-  },
-  chartStatLabel: {
-    fontSize: 9,
     fontWeight: '600',
+  },
+  tileLabel: {
+    fontSize: 10,
+    fontWeight: '600',
+    letterSpacing: 0.6,
     textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    marginTop: 2,
-  },
-
-  // NUTRITION: CLUSTER
-  clusterContainer: {
-    flexDirection: 'row',
-    gap: 12,
-    height: 120,
-    marginBottom: 16,
-  },
-  clusterBigCard: {
-    flex: 1,
-    borderRadius: 16,
-    padding: 12,
-    justifyContent: 'space-between',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.1)',
-  },
-  clusterIconCtx: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: 'rgba(255,215,0,0.1)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  clusterValueBig: {
-    fontSize: 32,
-    fontWeight: '900',
     marginTop: 4,
   },
-  clusterLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    letterSpacing: 1,
-  },
-  clusterStack: {
-    width: 120,
-    justifyContent: 'space-between',
-  },
-  clusterSmallCard: {
-    flex: 1,
-    borderRadius: 12,
-    marginBottom: 6,
+
+  // 2. Progression
+  progRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderWidth: 1,
-    overflow: 'hidden',
+    paddingVertical: 9,
   },
-  clusterLabelSmall: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  clusterValueSmall: {
+  progName: {
     fontSize: 14,
-    fontWeight: 'bold',
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-  },
-
-  // GYM: GOLD HERO CARD
-  goldHeroCard: {
-    borderRadius: 16,
-    padding: 16,
-    paddingBottom: 12,
-    marginTop: 0,
-    marginBottom: 0,
-    overflow: 'hidden',
-    position: 'relative',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.1)',
-  },
-  goldHeroLabel: {
-    fontSize: 12,
     fontWeight: '700',
-    marginBottom: 4,
-    letterSpacing: 1,
   },
-  goldHeroSubLabel: {
-    fontSize: 10,
-    fontWeight: '500',
+  progBest: {
+    fontSize: 11,
     marginTop: 2,
   },
-  goldHeroValue: {
-    fontSize: 42,
-    fontWeight: '900',
-    letterSpacing: -1,
+  progRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
-  goldHeroUnit: {
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  goldHeroContent: {
-    position: 'relative',
-    zIndex: 1,
-  },
-
-  // Activity Dots
-  activityContainer: {
-    alignItems: 'flex-end',
-  },
-  activityLabel: {
-    fontSize: 12,
+  progLast: {
+    fontSize: 13,
     fontWeight: '600',
-    color: '#AAAAAA',
-    marginBottom: 2,
-  },
-  activitySubLabel: {
-    fontSize: 10,
-    fontWeight: '500',
-    marginBottom: 6,
-  },
-  dotsRow: {
-    flexDirection: 'row',
-    gap: 4,
-  },
-  activityDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#222',
-  },
-  activityDotActive: {
-    backgroundColor: '#D4AF37',
-    shadowColor: '#D4AF37',
-    shadowOpacity: 0.8,
-    shadowRadius: 4,
-  },
-
-  // MODAL STYLES
-  modalOverlay: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  modalContent: {
-    width: '85%',
-    borderRadius: 24,
-    padding: 24,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.5,
-    shadowRadius: 20,
-    elevation: 10,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 24,
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
-  modalBody: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'center',
-    marginBottom: 32,
-  },
-  historyList: {
-    marginBottom: 32,
-    marginTop: 10,
-  },
-  weightInput: {
-    fontSize: 48,
-    fontWeight: '900',
-    borderBottomWidth: 2,
-    borderBottomColor: '#D4AF37',
-    paddingBottom: 8,
-    textAlign: 'center',
-    minWidth: 120,
-  },
-  modalUnit: {
-    fontSize: 20,
-    fontWeight: '700',
-    marginBottom: 14,
-    marginLeft: 8,
-  },
-  saveButton: {
-    backgroundColor: '#D4AF37',
-    paddingVertical: 16,
-    borderRadius: 16,
-    alignItems: 'center',
-    shadowColor: "#D4AF37",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  saveButtonText: {
-    color: '#1A1A1A',
-    fontSize: 16,
-    fontWeight: '800',
-    letterSpacing: 1,
-  },
-
-  // LEADERBOARD STYLES
-  leaderboard: {
-    borderRadius: 16,
-    padding: 16,
-    paddingVertical: 8,
-    borderWidth: 1,
-    marginTop: 8,
-  },
-  leaderboardRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255,255,255,0.05)',
-  },
-  rankBadge: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 12,
-  },
-  rankText: {
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  leaderboardName: {
-    fontSize: 14,
-    fontWeight: '700',
-    letterSpacing: 1,
-  },
-  leaderboardLine: {
-    flex: 1,
-    height: 1,
-    backgroundColor: 'rgba(255,255,255,0.1)',
-    marginHorizontal: 16,
-    borderStyle: 'dashed',
-    borderRadius: 1,
-  },
-  leaderboardValue: {
-    fontSize: 18,
-    fontWeight: '800',
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
-  unit: {
-    fontSize: 12,
+  deltaText: {
+    fontSize: 11,
+    fontWeight: '700',
+    minWidth: 30,
+    textAlign: 'right',
+  },
+
+  // 3. Readiness
+  readyRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    marginBottom: 10,
+  },
+  readyLabel: {
+    width: 64,
+    fontSize: 11,
+    marginBottom: 1,
+  },
+  readyBars: {
+    flex: 1,
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'flex-end',
+    gap: 4,
+    height: 20,
+  },
+  readyBar: {
+    width: 9,
+    borderRadius: 2,
+  },
+  readyAxis: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingLeft: 64,
+    marginTop: 2,
+  },
+  readyAxisText: {
+    fontSize: 9,
+    opacity: 0.8,
+  },
+
+  // 4. Weekly reviews
+  episodeHeader: {
+    marginBottom: 6,
+  },
+  episodeRange: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+  },
+  episodeSummary: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  reviewButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 11,
+    marginTop: 2,
+  },
+  reviewButtonText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+
+  // 5. Goals
+  goalRow: {
+    paddingVertical: 9,
+  },
+  goalText: {
+    fontSize: 14,
     fontWeight: '600',
-    color: '#666',
+    lineHeight: 19,
+  },
+  goalMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 3,
+  },
+  goalDeadline: {
+    fontSize: 11,
+  },
+  goalWeeks: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+
+  // 6. Nutrition line
+  nutritionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    marginTop: 24,
+    paddingVertical: 6,
+  },
+  nutritionText: {
+    fontSize: 12,
   },
 });

@@ -6,14 +6,16 @@ import {
   finishCard,
   flagExerciseDemo,
   getIsPremium,
+  getReadiness,
   getTodayCards,
   logExercise,
   runMaintenance,
+  upsertReadiness,
   type ChatTurn,
   type TraceTurn,
 } from "@/lib/coach";
 import { supabase } from "@/lib/supabase";
-import type { Exercise, WorkoutCard } from "@/lib/types";
+import { today, type Exercise, type WorkoutCard } from "@/lib/types";
 
 const GREETING =
   "I'm your coach. Ask me to build today's session, add a mobility block, swap a movement " +
@@ -293,6 +295,9 @@ export default function ChatCoach() {
         </div>
       </div>
 
+      {/* Morning Pre-Flight — soft once-a-day readiness check-in, above the feed */}
+      <MorningPreFlight />
+
       <div className="feed" ref={feedRef}>
         {messages.map((m, i) => {
           const lines = m.role === "assistant" ? traceLines(m.trace) : [];
@@ -478,6 +483,130 @@ function CardView({
             Skip
           </button>
         )}
+      </div>
+    </div>
+  );
+}
+
+// ---- Morning Pre-Flight -----------------------------------------------------
+// Soft, once-a-day readiness check-in. Never a popup, never a nag: it renders
+// only when today has no readiness_check row (the coach can also log readiness
+// from chat, so an existing row — manual OR auto — hides it), Skip hides it for
+// the rest of this session, and any query error renders nothing.
+let preflightSkippedOn: string | null = null; // module-level same-session skip flag
+
+const PF_SCALE = [1, 2, 3, 4, 5] as const;
+
+function MorningPreFlight() {
+  const [phase, setPhase] = useState<"loading" | "form" | "confirm" | "hidden">("loading");
+  const [soreness, setSoreness] = useState<number | null>(null);
+  const [stiffness, setStiffness] = useState<number | null>(null);
+  const [energy, setEnergy] = useState<number | null>(null);
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    if (preflightSkippedOn === today()) {
+      setPhase("hidden");
+      return;
+    }
+    getReadiness()
+      .then((r) => {
+        if (alive) setPhase(r ? "hidden" : "form");
+      })
+      .catch(() => {
+        // Query error → render nothing. The check-in is polish, never a nag.
+        if (alive) setPhase("hidden");
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  async function logIt() {
+    if (soreness == null || stiffness == null || energy == null || saving) return;
+    setSaving(true);
+    try {
+      const { data } = await supabase.auth.getUser();
+      if (!data.user) throw new Error("not signed in");
+      await upsertReadiness(data.user.id, {
+        check_date: today(),
+        soreness,
+        joint_stiffness: stiffness,
+        sleep_energy: energy,
+        note: note.trim() || null,
+      });
+      setPhase("confirm");
+      setTimeout(() => setPhase("hidden"), 2400); // matches the pfFade animation
+    } catch (e) {
+      console.warn("readiness pre-flight failed:", e);
+      setPhase("hidden"); // fail quietly — never block the chat
+    }
+    setSaving(false);
+  }
+
+  function skip() {
+    preflightSkippedOn = today();
+    setPhase("hidden");
+  }
+
+  if (phase === "hidden" || phase === "loading") return null;
+
+  if (phase === "confirm") {
+    return <div className="card preflight pfConfirm">Logged — the coach will factor it in</div>;
+  }
+
+  const row = (
+    label: string,
+    low: string,
+    high: string,
+    value: number | null,
+    set: (n: number) => void,
+  ) => (
+    <div className="pfRow">
+      <span className="pfLabel">{label}</span>
+      <span className="pfEnd">{low}</span>
+      <div className="pfPips" role="radiogroup" aria-label={label}>
+        {PF_SCALE.map((n) => (
+          <button
+            key={n}
+            type="button"
+            role="radio"
+            aria-checked={value === n}
+            className={`pfPip${value === n ? " sel" : ""}`}
+            onClick={() => set(n)}
+          >
+            {n}
+          </button>
+        ))}
+      </div>
+      <span className="pfEnd right">{high}</span>
+    </div>
+  );
+
+  const ready = soreness != null && stiffness != null && energy != null;
+
+  return (
+    <div className="card preflight">
+      <h4>How are we feeling today?</h4>
+      {row("Soreness", "none", "rough", soreness, setSoreness)}
+      {row("Stiffness", "none", "rough", stiffness, setStiffness)}
+      {row("Energy", "rough", "great", energy, setEnergy)}
+      <input
+        className="pfNote"
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        placeholder="Anything the coach should know? (optional)"
+        maxLength={200}
+      />
+      <div className="pfActions">
+        <button type="button" className="pfLog" disabled={!ready || saving} onClick={() => void logIt()}>
+          {saving ? "…" : "Log it"}
+        </button>
+        <button type="button" className="pfSkip" onClick={skip}>
+          Skip
+        </button>
       </div>
     </div>
   );

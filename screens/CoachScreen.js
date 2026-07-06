@@ -24,6 +24,7 @@ import {
   Alert,
   Linking,
   ActivityIndicator,
+  Animated,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -59,6 +60,191 @@ function localToday() {
 // exercise_catalog join key. Lowercase, collapse whitespace, trim.
 function normalizeExerciseName(s) {
   return String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+// ---- Morning Pre-Flight -----------------------------------------------------
+// Soft, once-a-day readiness check-in above the message list. Never a popup,
+// never a nag: it renders only when today has no readiness_check row (the
+// coach can also log readiness from chat, so an existing row — manual OR
+// auto — hides it), Skip hides it for the rest of this app session, and any
+// query error renders nothing. May reappear on a fresh open tomorrow — correct.
+let preflightSkippedOn = null; // module-level same-session skip flag (no storage by design)
+
+const PF_SCALE = [1, 2, 3, 4, 5];
+
+function MorningPreFlight({ colors, isDarkMode }) {
+  const [phase, setPhase] = useState('loading'); // loading | form | confirm | hidden
+  const [soreness, setSoreness] = useState(null);
+  const [stiffness, setStiffness] = useState(null);
+  const [energy, setEnergy] = useState(null);
+  const [note, setNote] = useState('');
+  const [saving, setSaving] = useState(false);
+  const fade = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    let alive = true;
+    if (preflightSkippedOn === localToday()) {
+      setPhase('hidden');
+      return undefined;
+    }
+    (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('readiness_check')
+          .select('id')
+          .eq('check_date', localToday())
+          .maybeSingle();
+        if (!alive) return;
+        if (error) {
+          // Table missing / RLS deny / network — render nothing, never nag.
+          console.warn('[CoachScreen] readiness pre-flight fetch error:', error.message);
+          setPhase('hidden');
+          return;
+        }
+        setPhase(data ? 'hidden' : 'form');
+      } catch (err) {
+        if (alive) {
+          console.warn('[CoachScreen] readiness pre-flight fetch threw:', err?.message || err);
+          setPhase('hidden');
+        }
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const logIt = async () => {
+    if (soreness == null || stiffness == null || energy == null || saving) return;
+    setSaving(true);
+    try {
+      const { data: auth } = await supabase.auth.getUser();
+      const userId = auth?.user?.id;
+      if (!userId) throw new Error('not signed in');
+      const { error } = await supabase.from('readiness_check').upsert(
+        {
+          user_id: userId,
+          check_date: localToday(),
+          soreness,
+          joint_stiffness: stiffness,
+          sleep_energy: energy,
+          note: note.trim() || null,
+          source: 'manual',
+        },
+        { onConflict: 'user_id,check_date' },
+      );
+      if (error) throw error;
+      setPhase('confirm');
+      setTimeout(() => {
+        Animated.timing(fade, { toValue: 0, duration: 400, useNativeDriver: true }).start(
+          () => setPhase('hidden'),
+        );
+      }, 2000);
+    } catch (err) {
+      console.warn('[CoachScreen] readiness pre-flight save failed:', err?.message || err);
+      setPhase('hidden'); // fail quietly — never block the chat
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const skip = () => {
+    preflightSkippedOn = localToday();
+    setPhase('hidden');
+  };
+
+  if (phase === 'hidden' || phase === 'loading') return null;
+
+  const cardColors = {
+    backgroundColor: isDarkMode ? '#222222' : '#FFFFFF',
+    borderColor: isDarkMode ? 'rgba(255,255,255,0.1)' : colors.border,
+  };
+
+  if (phase === 'confirm') {
+    return (
+      <Animated.View style={[styles.pfCard, styles.pfConfirm, cardColors, { opacity: fade }]}>
+        <Ionicons name="checkmark-circle" size={16} color="#D4AF37" style={{ marginRight: 6 }} />
+        <Text style={[styles.pfConfirmText, { color: colors.textSecondary }]}>
+          Logged — the coach will factor it in
+        </Text>
+      </Animated.View>
+    );
+  }
+
+  const renderScale = (label, low, high, value, set) => (
+    <View style={styles.pfRow} key={label}>
+      <Text style={[styles.pfLabel, { color: colors.textSecondary }]}>{label}</Text>
+      <Text style={[styles.pfEnd, { color: colors.textSecondary, textAlign: 'right' }]}>{low}</Text>
+      <View style={styles.pfPips}>
+        {PF_SCALE.map((n) => {
+          const sel = value === n;
+          return (
+            <TouchableOpacity
+              key={n}
+              onPress={() => set(n)}
+              accessibilityLabel={`${label} ${n} of 5`}
+              style={[
+                styles.pfPip,
+                sel
+                  ? { backgroundColor: '#D4AF37', borderColor: '#D4AF37' }
+                  : {
+                      backgroundColor: isDarkMode ? '#2A2A2A' : '#F5F5F5',
+                      borderColor: isDarkMode ? 'rgba(255,255,255,0.12)' : colors.border,
+                    },
+              ]}
+            >
+              <Text style={[styles.pfPipText, { color: sel ? '#1A1A1A' : colors.textSecondary }]}>
+                {n}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+      <Text style={[styles.pfEnd, { color: colors.textSecondary }]}>{high}</Text>
+    </View>
+  );
+
+  const ready = soreness != null && stiffness != null && energy != null;
+
+  return (
+    <View style={[styles.pfCard, cardColors]}>
+      <Text style={[styles.pfTitle, { color: colors.text }]}>How are we feeling today?</Text>
+      {renderScale('Soreness', 'none', 'rough', soreness, setSoreness)}
+      {renderScale('Stiffness', 'none', 'rough', stiffness, setStiffness)}
+      {renderScale('Energy', 'rough', 'great', energy, setEnergy)}
+      <TextInput
+        style={[
+          styles.pfNote,
+          {
+            color: colors.text,
+            backgroundColor: isDarkMode ? '#2A2A2A' : '#F5F5F5',
+            borderColor: isDarkMode ? 'rgba(255,255,255,0.12)' : colors.border,
+          },
+        ]}
+        value={note}
+        onChangeText={setNote}
+        placeholder="Anything the coach should know? (optional)"
+        placeholderTextColor={isDarkMode ? '#666666' : '#999999'}
+        maxLength={200}
+      />
+      <View style={styles.pfActions}>
+        <TouchableOpacity
+          onPress={logIt}
+          disabled={!ready || saving}
+          style={[styles.pfLogButton, (!ready || saving) && { opacity: 0.4 }]}
+        >
+          {saving ? (
+            <ActivityIndicator size="small" color="#1A1A1A" />
+          ) : (
+            <Text style={styles.pfLogText}>Log it</Text>
+          )}
+        </TouchableOpacity>
+        <TouchableOpacity onPress={skip} style={styles.pfSkipButton} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+          <Text style={[styles.pfSkipText, { color: colors.textSecondary }]}>Skip</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
 }
 
 export default function CoachScreen({ navigation }) {
@@ -384,6 +570,8 @@ export default function CoachScreen({ navigation }) {
           contentContainerStyle={styles.feedContent}
           keyboardShouldPersistTaps="handled"
         >
+          {/* Morning Pre-Flight — soft once-a-day readiness check-in, above the messages */}
+          <MorningPreFlight colors={colors} isDarkMode={isDarkMode} />
           {messages.length === 0 && !busy ? (
             <View style={styles.emptyState}>
               <Ionicons name="chatbubbles-outline" size={44} color="#D4AF37" />
@@ -717,6 +905,91 @@ const styles = StyleSheet.create({
   doneBadgeText: {
     color: '#D4AF37',
     fontWeight: '700',
+    fontSize: 13,
+  },
+  // ---- Morning Pre-Flight ----
+  pfCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 14,
+    marginBottom: 12,
+  },
+  pfTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    marginBottom: 4,
+  },
+  pfRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 8,
+    gap: 6,
+  },
+  pfLabel: {
+    width: 62,
+    fontSize: 12,
+  },
+  pfEnd: {
+    width: 34,
+    fontSize: 10,
+  },
+  pfPips: {
+    flex: 1,
+    flexDirection: 'row',
+    gap: 6,
+  },
+  pfPip: {
+    flex: 1,
+    height: 28,
+    borderRadius: 6,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pfPipText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  pfNote: {
+    marginTop: 12,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 13,
+  },
+  pfActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 12,
+    gap: 10,
+  },
+  pfLogButton: {
+    flex: 1,
+    backgroundColor: '#D4AF37',
+    borderRadius: 10,
+    paddingVertical: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pfLogText: {
+    color: '#1A1A1A',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  pfSkipButton: {
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+  },
+  pfSkipText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  pfConfirm: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  pfConfirmText: {
     fontSize: 13,
   },
 });

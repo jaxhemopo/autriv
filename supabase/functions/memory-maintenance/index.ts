@@ -27,6 +27,13 @@ import { corsHeaders, json } from "../_shared/http.ts";
 import { upsertWeekEpisode, upsertMonthEpisode } from "../_shared/episodes.ts";
 import { foldLoggedIntoState, type ExerciseState } from "../_shared/exercise_state.ts";
 import {
+  buildConsolidatePrompt,
+  CONSOLIDATE_MIN_ACTIVE_ROWS,
+  parseConsolidateResponse,
+  type LedgerRowForReview,
+} from "../_shared/ledger_consolidate.ts";
+import { callMemoryModel } from "../_shared/memory_write.ts";
+import {
   getUrlDryRun,
   resolveDate,
   resolveDryRun,
@@ -107,6 +114,9 @@ serve(async (req) => {
     ),
     callSafe("fold", () => foldRecentLoggedCards(supabase, b.user_id, date, dryRun)),
   ]);
+  const consolidateResult = await callSafe("consolidate", () =>
+    consolidateLedger(supabase, b.user_id, date, dryRun),
+  );
 
   return json(
     {
@@ -115,10 +125,57 @@ serve(async (req) => {
       week: weekResult,
       month: monthResult,
       fold: foldResult,
+      consolidate: consolidateResult,
     },
     200,
   );
 });
+
+// ── Ledger consolidation (2026-07-05) ────────────────────────────────────────
+// Near-duplicate + stale-transient cleanup for biomechanics_ledger. Runs only
+// when the athlete's non-severe active rows exceed the threshold (cheap gate,
+// no model call otherwise). SEVERE rows are never shown to the model and never
+// auto-resolved — deterministic safety floor lives in parseConsolidateResponse.
+// deno-lint-ignore no-explicit-any
+async function consolidateLedger(supabase: any, userId: string, date: string, dryRun: boolean) {
+  const { data: rows, error } = await supabase
+    .from("biomechanics_ledger")
+    .select("id, body_part, severity, restriction_type, description, created_at")
+    .eq("user_id", userId)
+    .eq("status", "active")
+    .neq("severity", "severe");
+  if (error) return { resolved: 0, reason: error.message };
+  if ((rows?.length ?? 0) < CONSOLIDATE_MIN_ACTIVE_ROWS) {
+    return { resolved: 0, reason: "under_threshold" };
+  }
+
+  const todayMs = Date.parse(`${date}T00:00:00Z`);
+  const review: LedgerRowForReview[] = (rows as Record<string, unknown>[]).map((r) => ({
+    id: String(r.id),
+    body_part: String(r.body_part ?? ""),
+    severity: String(r.severity ?? "active"),
+    restriction_type: (r.restriction_type as string) ?? null,
+    description: String(r.description ?? ""),
+    age_days: Math.max(0, Math.floor((todayMs - Date.parse(String(r.created_at))) / 86400000)),
+  }));
+
+  const { system, user } = buildConsolidatePrompt(review);
+  const raw = await callMemoryModel(system, user);
+  if (raw === null) return { resolved: 0, reason: "model_call_failed" };
+
+  const toResolve = parseConsolidateResponse(raw, review);
+  if (toResolve.length === 0) return { resolved: 0, reason: "nothing_qualified" };
+
+  if (!dryRun) {
+    const { error: updErr } = await supabase
+      .from("biomechanics_ledger")
+      .update({ status: "resolved" })
+      .eq("user_id", userId)
+      .in("id", toResolve);
+    if (updErr) return { resolved: 0, reason: updErr.message };
+  }
+  return { resolved: toResolve.length };
+}
 
 // ── Exercise-state fold (M2 wiring — added 2026-07-05) ──────────────────────
 // foldLoggedIntoState (T1) was built and tested but never CALLED — logged
@@ -184,7 +241,7 @@ async function foldRecentLoggedCards(supabase: any, userId: string, date: string
  * Returns a structured result so the response can be informative.
  */
 async function callSafe<T extends Record<string, unknown>>(
-  label: "week" | "month" | "fold",
+  label: "week" | "month" | "fold" | "consolidate",
   fn: () => Promise<T>,
 ): Promise<T | { written: boolean; reason: string }> {
   try {
