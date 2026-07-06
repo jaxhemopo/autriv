@@ -106,16 +106,18 @@ Provide helpful, personalized advice about fitness and nutrition. Be specific, a
     );
 
     if (!geminiResponse.ok) {
+      // Log upstream details server-side only — never return the Gemini error
+      // body to the client (it can leak key/quota internals).
       const errorText = await geminiResponse.text();
+      console.error('Gemini API error:', geminiResponse.status, errorText);
       return new Response(
-        JSON.stringify({ 
+        JSON.stringify({
           success: false,
-          error: `Gemini API error: ${geminiResponse.status}`,
-          details: errorText
+          error: 'AI request failed'
         }),
-        { 
-          status: geminiResponse.status, 
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
+        {
+          status: geminiResponse.status,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         }
       );
     }
@@ -139,7 +141,7 @@ Provide helpful, personalized advice about fitness and nutrition. Be specific, a
     return new Response(
       JSON.stringify({ 
         success: false,
-        error: error.message || 'Internal server error' 
+        error: (error as Error).message || 'Internal server error'
       }),
       { 
         status: 500, 

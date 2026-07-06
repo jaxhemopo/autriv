@@ -6,6 +6,13 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+// Cost controls (audit 2026-07-06): only these models may be requested; anything
+// else silently degrades to the cheap default instead of erroring.
+const ALLOWED_MODELS = ['gpt-4o', 'gpt-4o-mini'];
+const DEFAULT_MODEL = 'gpt-4o-mini';
+const MAX_TOKENS_CAP = 2000;
+const DAILY_AI_CALL_LIMIT = 60;
+
 // Start the server
 serve(async (req) => {
   // Handle CORS preflight
@@ -45,6 +52,37 @@ serve(async (req) => {
       });
     }
 
+    // Model allowlist (cost control — degrade, don't error)
+    const safeModel = ALLOWED_MODELS.includes(model) ? model : DEFAULT_MODEL;
+
+    // 2. Per-user daily metering via public.usage_limits (service client — RLS
+    // bypass is fine, we only touch the caller's own row). Read-modify-write
+    // has a benign race: two concurrent calls can both pass at limit-1. That's
+    // acceptable for a soft daily cap; not worth an atomic RPC.
+    const admin = createClient(
+      Deno.env.get('SUPABASE_URL') ?? '',
+      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+    );
+    const today = new Date().toISOString().slice(0, 10);
+    const { data: usage } = await admin
+      .from('usage_limits')
+      .select('ai_calls_today, last_reset_date')
+      .eq('user_id', user.id)
+      .maybeSingle();
+    let callsToday = usage?.ai_calls_today ?? 0;
+    if (!usage || String(usage.last_reset_date ?? '') < today) callsToday = 0;
+    if (callsToday >= DAILY_AI_CALL_LIMIT) {
+      return new Response(JSON.stringify({ error: 'Daily AI limit reached' }), {
+        status: 429,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    await admin.from('usage_limits').upsert({
+      user_id: user.id,
+      ai_calls_today: callsToday + 1,
+      last_reset_date: today,
+    }, { onConflict: 'user_id' });
+
     // Get API key from environment (secure)
     const openaiApiKey = Deno.env.get('OPENAI_API_KEY');
     if (!openaiApiKey) {
@@ -64,19 +102,20 @@ serve(async (req) => {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model,
+        model: safeModel,
         messages,
-        max_tokens: 2048,
+        max_tokens: MAX_TOKENS_CAP,
         temperature: 1,
       }),
     });
 
     if (!openaiResponse.ok) {
+      // Log upstream details server-side only — never return the OpenAI error
+      // body to the client (it can leak key/org/quota internals).
       const errorData = await openaiResponse.text();
+      console.error('OpenAI API call failed:', openaiResponse.status, errorData);
       return new Response(JSON.stringify({
-        error: 'OpenAI API call failed',
-        details: errorData,
-        status: openaiResponse.status,
+        error: 'AI request failed',
       }), {
         status: openaiResponse.status,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -93,7 +132,7 @@ serve(async (req) => {
   } catch (error) {
     return new Response(JSON.stringify({
       error: 'Internal server error',
-      details: error.message,
+      details: (error as Error).message,
     }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },

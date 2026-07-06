@@ -23,6 +23,7 @@
 // the Flash-Lite / YouTube APIs.
 
 export const UNRESOLVED_RETRY_DAYS = 7;          // design §6.2 Stage 3 throttle
+export const RESOLVE_MAX_EXERCISES = 15;         // abuse cap — no real card has more
 export const NEAR_MATCH_DEFAULT_CAP = 15;        // design §6.2 Stage 2 top-N
 export const NEAR_MATCH_DEFAULT_MIN_SIM = 0.3;   // design §6.2 Stage 2 trigram floor
 export const YOUTUBE_SEARCH_DEFAULT_MAX = 5;     // design §6.2 Stage 3 top results
@@ -400,6 +401,7 @@ export function validateResolveRequest(body: unknown): string | null {
   if (typeof b.card_id !== "string" || b.card_id === "") return "card_id must be a non-empty string";
   if (!Array.isArray(b.exercises)) return "exercises must be an array";
   if (b.exercises.length === 0) return "exercises must contain at least one item";
+  if (b.exercises.length > RESOLVE_MAX_EXERCISES) return "too many exercises";
   for (let i = 0; i < b.exercises.length; i++) {
     const e = (b.exercises as unknown[])[i];
     if (!e || typeof e !== "object") return `exercises[${i}] must be an object`;

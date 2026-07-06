@@ -12,25 +12,28 @@ serve(async (req) => {
     }
 
     try {
-        // 1. Verify RevenueCat Auth Header
+        // 1. Verify RevenueCat Auth Header — FAIL CLOSED (TestFlight audit
+        // 2026-07-06): the previous check passed ALL requests when the secret
+        // env var was unset, and this function runs --no-verify-jwt — anyone
+        // could flip is_premium for any user_id. Never log the header/secret.
         const authHeader = req.headers.get('Authorization')?.trim();
         const rawSecret = Deno.env.get('REVENUECAT_WEBHOOK_AUTH_HEADER')?.trim();
-        const expectedSecret = rawSecret ? `Bearer ${rawSecret}` : null;
-
-        console.log('💎 [RevenueCat Webhook] Header received:', authHeader);
-        console.log('💎 [RevenueCat Webhook] Expected secret:', expectedSecret);
-
-        if (expectedSecret && authHeader !== expectedSecret) {
-            console.warn('💎 [RevenueCat Webhook] Unauthorized attempt: Header does not match secret');
+        if (!rawSecret) {
+            console.error('[RevenueCat Webhook] REVENUECAT_WEBHOOK_AUTH_HEADER not configured — rejecting all requests');
+            return new Response("Unauthorized", { status: 401 });
+        }
+        if (authHeader !== `Bearer ${rawSecret}`) {
+            console.warn('[RevenueCat Webhook] Unauthorized attempt: header does not match secret');
             return new Response("Unauthorized", { status: 401 });
         }
 
-        // 2. Parse the RevenueCat Event
-        const body = await req.json();
-        console.log('💎 [RevenueCat Webhook] Event Received:', body.event.type, 'for user:', body.event.app_user_id);
-
-        const eventType = body.event.type;
-        const userId = body.event.app_user_id;
+        // 2. Parse the RevenueCat Event (guarded — malformed body must 400,
+        // not TypeError-500 and trigger RevenueCat retry storms).
+        const body = await req.json().catch(() => null);
+        const eventType = body?.event?.type;
+        const userId = body?.event?.app_user_id;
+        if (!eventType) return new Response("Bad Request: missing event", { status: 400 });
+        console.log('[RevenueCat Webhook] Event received:', eventType, 'for user:', userId);
 
         if (!userId) {
             return new Response("Missing app_user_id", { status: 400 });
@@ -83,7 +86,7 @@ serve(async (req) => {
 
     } catch (error) {
         console.error('Webhook processing error:', error);
-        return new Response(JSON.stringify({ error: error.message }), {
+        return new Response(JSON.stringify({ error: (error as Error).message }), {
             status: 500,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });

@@ -717,7 +717,7 @@ Deno.test("summarizeDecisions - errors bucket only catches the 'error' action li
   assertEquals(out.reuse_exact, 1);
 });
 
-// ── validateResolveRequest (7 tests) ────────────────────────────────────────
+// ── validateResolveRequest (8 tests) ────────────────────────────────────────
 
 Deno.test("validateResolveRequest - well-formed body → null", () => {
   const body = { card_id: "card-1", exercises: [{ name: "Incline DB Press" }, { name: "Back Squat" }] };
@@ -748,6 +748,13 @@ Deno.test("validateResolveRequest - exercises[i] not an object → error", () =>
   const body = { card_id: "c", exercises: ["not-an-object"] };
   const err = validateResolveRequest(body);
   assert(err !== null && err.includes("exercises[0]"));
+});
+Deno.test("validateResolveRequest - more than 15 exercises → error (abuse cap)", () => {
+  const exercises = Array.from({ length: 16 }, (_, i) => ({ name: `ex ${i}` }));
+  const err = validateResolveRequest({ card_id: "c", exercises });
+  assert(err !== null && err.includes("too many exercises"));
+  // 15 exactly is still fine
+  assertEquals(validateResolveRequest({ card_id: "c", exercises: exercises.slice(0, 15) }), null);
 });
 
 // ── Schema surface (1 test) ──────────────────────────────────────────────────

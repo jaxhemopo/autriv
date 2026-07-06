@@ -15,8 +15,8 @@
 //   Query param: ?dry_run=1
 //   Env override (deploy-time): DRY_RUN=1 (fallback when no query param)
 //
-// Who can call: server-to-server only. The Authorization header is validated
-// (any non-empty value accepted; the caller is coach-chat which already auth'd).
+// Who can call: coach-chat server-to-server (service key) or a signed-in
+// client whose JWT owns the card (checked against agent_workout_cards).
 // DB writes use SUPABASE_SERVICE_ROLE_KEY (service-role access).
 //
 // NOT deployed in this cycle (T4 build-only, per the brief).
@@ -91,6 +91,32 @@ serve(async (req) => {
     dry_run?: boolean;
   };
 
+  // ── Auth hardening (2026-07-06, mirrors memory-maintenance) ───────────────
+  // Two accepted callers: coach-chat server-to-server with the service key,
+  // or a signed-in client whose JWT must own the card. Without this, any
+  // non-empty header could burn YouTube/Flash-Lite quota and write video
+  // links onto arbitrary users' cards.
+  const bearer = authHeader.replace("Bearer ", "").trim();
+  if (bearer !== SUPABASE_SERVICE_KEY) {
+    const authClient = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+    const { data: { user: caller }, error: callerErr } = await authClient.auth.getUser(bearer);
+    if (callerErr || !caller) return json({ error: "Unauthorized" }, 401);
+    const { data: cardRow } = await authClient
+      .from("agent_workout_cards")
+      .select("user_id")
+      .eq("id", card_id)
+      .maybeSingle();
+    if (!cardRow) {
+      // Missing card — 200-noop (fire-and-forget contract, same as validation).
+      console.warn("[resolve-exercise-demo] card not found for ownership check:", card_id);
+      return json({ status: "noop", error: "card not found", decisions: [] }, 200);
+    }
+    if (cardRow.user_id !== caller.id) {
+      console.warn(`[resolve-exercise-demo] card ownership mismatch: jwt=${caller.id} card=${card_id}`);
+      return json({ error: "Forbidden: card does not belong to caller" }, 403);
+    }
+  }
+
   // DRY_RUN env var is a deploy-time flag (set it to "1" to disable all writes).
   const dryRun = urlDryRun === true || Deno.env.get("DRY_RUN") === "1";
   const todayIso = new Date().toISOString();
@@ -99,21 +125,28 @@ serve(async (req) => {
   const decisions: DecisionRecord[] = [];
 
   for (const exercise of exercises) {
-    const normName = normalizeName(exercise.name);
-    if (!normName) {
-      decisions.push({ exercise: exercise.name, normalized: normName, action: "error", reason: "empty name after normalisation" });
-      continue;
-    }
+    // Contract: never 500. A throw on one exercise records an error decision
+    // and the loop continues with the rest.
+    try {
+      const normName = normalizeName(exercise.name);
+      if (!normName) {
+        decisions.push({ exercise: exercise.name, normalized: normName, action: "error", reason: "empty name after normalisation" });
+        continue;
+      }
 
-    const decision = await resolveExercise(supabase, {
-      cardId: card_id,
-      exerciseName: exercise.name,
-      normalizedName: normName,
-      dryRun,
-      todayIso,
-      decisions,
-    });
-    decisions.push(decision);
+      const decision = await resolveExercise(supabase, {
+        cardId: card_id,
+        exerciseName: exercise.name,
+        normalizedName: normName,
+        dryRun,
+        todayIso,
+        decisions,
+      });
+      decisions.push(decision);
+    } catch (err) {
+      console.warn("[resolve-exercise-demo] resolveExercise threw:", (err as Error).message);
+      decisions.push({ exercise: exercise.name, normalized: normalizeName(exercise.name), action: "error", reason: "uncaught_exception" });
+    }
   }
 
   const summary = summarizeDecisions(decisions);
@@ -204,7 +237,7 @@ async function resolveExercise(
 
       // Model matched this candidate's demo as a valid fit for the new movement.
       const { system: pickSys, user: pickUser } = buildVideoPickPrompt(exerciseName, [
-        { video_id: extractVideoId(matchedCandidate.demo_url), title: matchedCandidate.demo_meta?.title ?? "", channel: matchedCandidate.demo_meta?.channel ?? "", duration_s: matchedCandidate.demo_meta?.duration_s ?? 0 },
+        { video_id: extractVideoId(matchedCandidate.demo_url) ?? "", title: matchedCandidate.demo_meta?.title ?? "", channel: matchedCandidate.demo_meta?.channel ?? "", duration_s: matchedCandidate.demo_meta?.duration_s ?? 0 },
       ]);
       const pickResult = await callFlashLite(pickSys, pickUser);
       const pickIdx = parseVideoPickResponse(pickResult, 1);
@@ -410,7 +443,7 @@ async function executeFetchNew(
   });
 
   if (!dryRun) {
-    await supabase.from("exercise_catalog").update(patch as Record<string, unknown>).eq("id", catalogRow.id);
+    await supabase.from("exercise_catalog").update(patch as unknown as Record<string, unknown>).eq("id", catalogRow.id);
     await patchCardExercise(supabase, cardId, exerciseName, videoUrl);
   }
 

@@ -41,33 +41,14 @@ const DeleteAccountScreen = ({ navigation, route }) => {
                 }
             }
 
-            // 2. Client-Side "Hard Reset" (Since we cannot delete auth.users without Admin API)
-            // We delete all data rows to give a fresh start.
-            const tablesToDelete = [
-                'meal_history',
-                'training_sessions',
-                'user_created_workouts',
-                'bodyweights',
-                // 'user_stats', // Likely a View - triggers PGRST205
-                'user_profiles',
-                'nutrition_targets',
-                // Add any other user-specific tables here
-            ];
-
-            // Execute deletes in parallel (or sequential if foreign keys require order)
-            // Ideally trigger this via DB function, but client-side loop works for now if RLS allows.
-            for (const table of tablesToDelete) {
-                const { error } = await supabase.from(table).delete().eq('user_id', user.id);
-                if (error) console.error(`Error deleting from ${table}:`, error);
+            // 2. Server-Side Full Deletion (Apple 5.1.1(v)): the delete-account
+            // edge function wipes every user-keyed table AND deletes the auth
+            // user via the Admin API. Identity comes from the JWT — no body.
+            const { error: deleteError } = await supabase.functions.invoke('delete-account');
+            if (deleteError) {
+                // Account still exists server-side — do NOT sign out pretending success.
+                throw deleteError;
             }
-
-            // 3. Reset 'users' table flags instead of deleting the row (to keep auth sync happy)
-            const { error: resetError } = await supabase
-                .from('users')
-                .update({ onboarding_complete: false })
-                .eq('user_id', user.id);
-
-            if (resetError) console.error('Error resetting users table:', resetError);
 
             // 3. Sign out and clean up local state
             await supabase.auth.signOut();

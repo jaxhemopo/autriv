@@ -73,11 +73,12 @@ serve(async (req) => {
     });
 
     if (!openaiResponse.ok) {
+      // Log upstream details server-side only — never return the OpenAI error
+      // body to the client (it can leak key/org/quota internals).
       const errorData = await openaiResponse.text();
+      console.error('OpenAI API call failed:', openaiResponse.status, errorData);
       return new Response(JSON.stringify({
-        error: 'OpenAI API call failed',
-        details: errorData,
-        status: openaiResponse.status,
+        error: 'AI request failed',
       }), {
         status: openaiResponse.status,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -94,7 +95,7 @@ serve(async (req) => {
   } catch (error) {
     return new Response(JSON.stringify({
       error: 'Internal server error',
-      details: error.message,
+      details: (error as Error).message,
     }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
