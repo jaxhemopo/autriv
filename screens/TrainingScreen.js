@@ -473,8 +473,6 @@ const TrainingScreen = ({ navigation }) => {
     const workout = getWorkoutForDate(date);
     const status = getWorkoutStatus(date);
 
-    if (__DEV__) console.log('Calendar day pressed:', { date: date.toISOString(), workout, status });
-
     if (workout && status === 'planned') {
       // Start the planned workout
       const convertedWorkout = {
@@ -486,14 +484,8 @@ const TrainingScreen = ({ navigation }) => {
         planned_date: workout.planned_date
       };
 
-      if (__DEV__) {
-        console.log('Converted workout for EmptyWorkout:', convertedWorkout);
-        console.log('Exercises in workout:', convertedWorkout.exercises);
-      }
-
       // Ensure exercises array exists and has proper structure
       if (!convertedWorkout.exercises || convertedWorkout.exercises.length === 0) {
-        if (__DEV__) console.log('No exercises found in workout, creating default structure');
         convertedWorkout.exercises = [
           {
             exercise_name: 'Add Exercise',

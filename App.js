@@ -205,12 +205,10 @@ function AppContent() {
         // Don't sign out immediately on error as it might be a temporary network issue
         // Just log the error and let the user remain in their current state if possible
       } else if (session) {
-        console.log('Session check result: Found session');
         // Only update if token changed to prevent unnecessary re-renders
         setSession(prev => (prev?.access_token === session.access_token ? prev : session));
         setWaiverAccepted(session.user?.user_metadata?.has_accepted_waiver === true);
       } else {
-        console.log('Session check result: No session');
         // Only set to null if we explicitly found 'no session' (not an error)
         // and we don't assume we are already logged in from onAuthStateChange
         // But to be safe for "staying signed in", we rely on onAuthStateChange mostly.
@@ -225,8 +223,6 @@ function AppContent() {
   useEffect(() => {
     // Set up auth state change listener
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      console.log('Auth state changed:', event);
-      // console.log('Session:', session);
       setSession(session);
       if (session) {
         setWaiverAccepted(session.user?.user_metadata?.has_accepted_waiver === true);
@@ -245,7 +241,6 @@ function AppContent() {
     // Listen for app state changes (when app comes back to foreground)
     const handleAppStateChange = async (nextAppState) => {
       if (nextAppState === 'active') {
-        console.log('App came to foreground, checking session...');
         await checkSession();
         // Refresh data when app becomes active
         dataRefreshManager.refreshIfStale();
@@ -254,9 +249,7 @@ function AppContent() {
 
     // Listen for deep links (OAuth callback)
     const handleDeepLink = (url) => {
-      console.log('Deep link received:', url);
       if (url && url.includes('auth/callback')) {
-        console.log('OAuth callback detected, checking session...');
         setTimeout(() => {
           checkSession();
         }, 1000);

@@ -113,7 +113,7 @@ export default function OnboardingScreen({ navigation }) {
                   username: credential.fullName.givenName || undefined
                 }, { onConflict: 'user_id' });
               } catch (profileError) {
-                console.log("Could not save apple profile data:", profileError);
+                // non-fatal: name save can fail on repeat logins
               }
             }
           }
@@ -138,7 +138,6 @@ export default function OnboardingScreen({ navigation }) {
     const checkAuthStatus = async () => {
       const { data: { session } } = await supabase.auth.getSession();
       if (session) {
-        console.log('User already authenticated, checking onboarding status...');
         setUser(session.user);
         await handlePostAuth(session.user);
       }
@@ -181,12 +180,9 @@ export default function OnboardingScreen({ navigation }) {
 
     setLoading(true);
     try {
-      console.log('Starting Google sign-in...');
       const result = await GoogleAuthService.signInWithGoogle();
-      console.log('Google sign-in result:', result);
 
       if (result.success && result.session) {
-        console.log('Google sign-in successful, user:', result.session.user);
         // Successfully signed in with Google
         setUser(result.session.user);
         await handlePostAuth(result.session.user);
@@ -206,8 +202,6 @@ export default function OnboardingScreen({ navigation }) {
   // Handle post-authentication logic
   const handlePostAuth = async (user) => {
     try {
-      console.log('handlePostAuth called with user:', user);
-
       // Check onboarding_complete
       const { data: onboardingData, error: onboardingError } = await supabase
         .from('users')
@@ -215,20 +209,14 @@ export default function OnboardingScreen({ navigation }) {
         .eq('user_id', user.id)
         .single();
 
-      console.log('Onboarding data:', onboardingData);
-      console.log('Onboarding error:', onboardingError);
-
       if (onboardingData && onboardingData.onboarding_complete) {
-        console.log('User has completed onboarding, navigating to LiabilityWaiver');
         navigation.replace('LiabilityWaiver'); // Enforce waiver check
       } else {
-        console.log('User has not completed onboarding, starting onboarding');
         setStep(1); // Start onboarding
       }
     } catch (error) {
       console.error('Post-auth error:', error);
       // If user doesn't exist in users table, start onboarding
-      console.log('User not found in users table, starting onboarding');
       setStep(1);
     }
   };
@@ -609,7 +597,6 @@ export default function OnboardingScreen({ navigation }) {
         username: profile.username || null,
       };
 
-      console.log('Upserting user_profiles (profile step):', userProfilePayload);
       const { data: userProfileData, error: profileError } = await supabase.from('user_profiles').upsert(
         userProfilePayload,
         { onConflict: 'user_id' }
@@ -622,8 +609,6 @@ export default function OnboardingScreen({ navigation }) {
           Alert.alert('Error', profileError.message);
         }
         return;
-      } else {
-        console.log('user_profiles upsert success (profile step):', userProfileData);
       }
 
       // Update profile state with metric values

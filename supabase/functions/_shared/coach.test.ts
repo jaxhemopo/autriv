@@ -2166,9 +2166,9 @@ Deno.test("T3 per-block ceiling - memories block (12 rows × realistic content) 
   assertEquals(block.length, MEMORY_PACKET_CAP);
   const json = JSON.stringify(block);
   const tokens = approxTokens(json);
-  // Budget: 300 tokens @ design §7. Realistic content fits comfortably; the
-  // assertion gives a 20% margin so content can vary without false positives.
-  assert(tokens <= 360, `memories block: ${tokens} tokens (budget 300 + 20% margin); JSON=${json.length} chars`);
+  // Budget: 300 tokens @ design §7, plus ~2 tokens/row for the 8-char id field
+  // (T-FINAL revise_memory prefix resolution). 20% margin on top.
+  assert(tokens <= 390, `memories block: ${tokens} tokens (budget 300 + id overhead + 20% margin); JSON=${json.length} chars`);
 });
 
 Deno.test("T3 per-block ceiling - memories block stays UNDER budget even at the 200-char content cap (worst case)", () => {

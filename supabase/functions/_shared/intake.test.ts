@@ -355,8 +355,8 @@ Deno.test("intake validateIntakeMemory: accepts well-formed row, stamps source",
 });
 
 Deno.test("intake validateIntakeMemory: invalid category → null", () => {
-  // Reject any category outside the 7-value CHECK list.
-  assertEquals(validateIntakeMemory({ category: "sport_calendar", content: "x", salience: 3 }), null);
+  // Reject any category outside the MEMORY_CATEGORIES list (sport_calendar is valid since T17).
+  assertEquals(validateIntakeMemory({ category: "bogus_category", content: "x", salience: 3 }), null);
   assertEquals(validateIntakeMemory({ category: "personality", content: "x", salience: 3 }), null);
   assertEquals(validateIntakeMemory({ category: null, content: "x", salience: 3 }), null);
   assertEquals(validateIntakeMemory({ content: "x", salience: 3 }), null);
@@ -515,7 +515,7 @@ Deno.test("intake parseIntakeResponse: drops invalid memory rows silently (skips
     motivation_text: null,
     memories: [
       { category: "lifestyle", content: "Night-shift worker.", salience: 3 }, // valid
-      { category: "sport_calendar", content: "x", salience: 3 },             // invalid cat
+      { category: "bogus_category", content: "x", salience: 3 },               // invalid cat
       { category: "lifestyle", content: "", salience: 3 },                   // empty content
       null,                                                                  // null row
       "not-an-object",                                                       // string row
