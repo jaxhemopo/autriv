@@ -83,7 +83,7 @@ export const SESSION_MINUTES_DEFAULT = 45;  // B-003 §7 fallback for the model
 
 // Injury row inputs (B-003 §5.2). Severity is fixed to "moderate" for the
 // step-6 form (user can mark "severe" later via the dedicated flow).
-export const INJURY_SEVERITY_DEFAULT = "moderate" as const;
+export const INJURY_SEVERITY_DEFAULT = "active" as const; // FIX: "moderate" violates the DB CHECK (note|active|severe)
 export const INJURY_STATUS_DEFAULT = "active" as const;
 export const INJURY_BODY_PART_MAX = 200;
 export const INJURY_DESCRIPTION_MAX = 500;

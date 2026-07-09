@@ -190,7 +190,7 @@ export class AIMealAnalysisService {
       - 0.95-1.0: Item is clearly visible and well-lit in the image, or portion is explicitly stated in text.
       - 0.80-0.94: Item is visible with minor occlusion, or portion is inferrable from context/adjectives.
       - 0.65-0.79: Item is partially visible, ambiguous, or described vaguely.
-      - Below 0.65: Very uncertain — do your best but flag your uncertainty. Avoid returning 0.65 if you have real signal.
+      - Below 0.65: Very uncertain — do your best but flag your uncertainty. Avoid returning 0.65 if you have real signal.`;
 
       const content = [{ type: 'text', text: systemPrompt }];
 

@@ -1,23 +1,31 @@
 // screens/StatsScreen.js
 //
-// The coach's ledger — the read-only progress surface for the agentic-coach
-// era. The center of gravity here is the coaching loop, not nutrition:
+// The coach's dashboard — the read-only progress surface for the agentic-coach
+// era. It answers ONE question first ("am I on track?") and everything else
+// is secondary detail below:
 //
-//   1. This week strip     — done/planned + streak (agent_workout_cards),
-//                            today's focus (agent_program_state)
-//   2. Progression         — per-exercise "up from last time" (agent_exercise_state)
-//   3. Readiness trend     — last 14 check-ins (readiness_check), plain Views
-//   4. Weekly reviews      — agent_episodes week summaries (+ month rollup),
+//   1. Hero               — big done/planned adherence, week dots, streak
+//                            (agent_workout_cards), today's focus
+//                            (agent_program_state)
+//   2. Progression        — per-exercise "up from last time" (agent_exercise_state),
+//                            grouped Push/Pull/Legs/Hinge when a split exists
+//   3. Readiness trend    — last 14 check-ins (readiness_check), plain Views
+//   4. Weekly reviews     — agent_episodes week summaries (+ month rollup),
 //                            with the manual "Run weekly review" button kept
 //                            (Sunday Strategist force path — intentionally manual)
-//   5. Goals               — active agent_goals with client-side runway
-//   6. Nutrition           — ONE line (meal_history days logged in last 14)
+//   5. Goals              — active agent_goals with client-side runway
+//   6. Nutrition          — ONE line (meal_history days logged in last 14)
+//
+// Coach insights: sections derive at most ONE conditional one-liner from the
+// already-loaded data (stalled lift / low adherence / low energy). Tapping an
+// insight opens the Coach screen with the composer pre-seeded — the athlete
+// reviews the message and sends it themselves; nothing is auto-sent.
 //
 // Design rules (mirrors CoachScreen.js):
 //   - Every read is RLS-scoped via the supabase client; no user_id filters needed.
 //   - Null-safe everywhere: a missing table / RLS deny / network failure renders
 //     a quiet empty state for that section — the screen never crashes.
-//   - Gold (#D4AF37) sparingly: deltas, today, accents. No emoji.
+//   - Gold (#D4AF37) sparingly: deltas, today, insight rules, accents. No emoji.
 
 import React, { useState, useRef, useCallback } from 'react';
 import {
@@ -40,6 +48,8 @@ import { supabase } from '../supabaseClient';
 import { SundayStrategistService } from '../services/SundayStrategistService';
 
 const GOLD = '#D4AF37';
+
+const DAY_LETTERS = ['M', 'T', 'W', 'T', 'F', 'S', 'S']; // weeks run Mon → Sun
 
 // ── Date helpers (local, never UTC — matches CoachScreen's localToday) ───────
 
@@ -74,6 +84,14 @@ function fmtShortDate(s) {
   const d = new Date(`${s.slice(0, 10)}T00:00:00`);
   if (isNaN(d.getTime())) return null;
   return `${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'short' })}`;
+}
+
+// Days elapsed since a YYYY-MM-DD date string. Null on garbage.
+function daysSince(s) {
+  if (typeof s !== 'string' || !s) return null;
+  const d = new Date(`${s.slice(0, 10)}T00:00:00`);
+  if (isNaN(d.getTime())) return null;
+  return Math.floor((startOfDay(new Date()).getTime() - d.getTime()) / 86400000);
 }
 
 // ── Logged-set helpers (client mirror of _shared/exercise_state.ts) ─────────
@@ -144,6 +162,20 @@ function computeTodayFocus(program) {
   }
 }
 
+// Simple name-based movement bucket — only used for visual grouping when the
+// program has a split. Deliberately dumb: press/push before pull so "leg press"
+// lands in Push, and that's fine for a reading aid.
+function bucketOf(name) {
+  const n = String(name || '').toLowerCase();
+  if (/press|push/.test(n)) return 'Push';
+  if (/row|pull/.test(n)) return 'Pull';
+  if (/squat|lunge|leg/.test(n)) return 'Legs';
+  if (/hinge|deadlift/.test(n)) return 'Hinge';
+  return 'Other';
+}
+
+const BUCKET_ORDER = ['Push', 'Pull', 'Legs', 'Hinge', 'Other'];
+
 // ── Quiet fetch: any error → null, never a throw ─────────────────────────────
 
 async function quietSelect(label, run) {
@@ -170,6 +202,7 @@ export default function StatsScreen({ navigation }) {
 
   // Section data — null means "read failed / nothing yet"; each renders quietly.
   const [weekStats, setWeekStats] = useState({ done: 0, planned: 0, streak: 0 });
+  const [weekDays, setWeekDays] = useState([]); // Mon → Sun dot data
   const [program, setProgram] = useState(null);
   const [exercises, setExercises] = useState([]);
   const [readiness, setReadiness] = useState([]); // oldest → newest
@@ -188,7 +221,7 @@ export default function StatsScreen({ navigation }) {
     const nutritionFloor = addDays(startOfDay(today), -13); // today + 13 back = 14 days
 
     const [cards, prog, exState, ready, episodes, goalRows, meals] = await Promise.all([
-      // 1. Week strip + streak: one 60-day card window covers both.
+      // 1. Hero: one 60-day card window covers week counts, dots and streak.
       quietSelect('cards', () =>
         supabase
           .from('agent_workout_cards')
@@ -248,10 +281,11 @@ export default function StatsScreen({ navigation }) {
 
     if (!aliveRef.current) return;
 
-    // ── Fold: week counts + streak ──
+    // ── Fold: week counts + per-day dots + streak ──
     const safeCards = Array.isArray(cards) ? cards.filter((c) => c && typeof c.card_date === 'string') : [];
     const weekStartStr = localDateStr(weekStart);
     const weekEndStr = localDateStr(weekEnd);
+    const todayStr = localDateStr(today);
     const thisWeek = safeCards.filter(
       (c) => c.card_date >= weekStartStr && c.card_date <= weekEndStr && c.status !== 'skipped',
     );
@@ -268,6 +302,20 @@ export default function StatsScreen({ navigation }) {
       planned: thisWeek.length,
       streak,
     });
+    setWeekDays(
+      DAY_LETTERS.map((letter, i) => {
+        const dateStr = localDateStr(addDays(weekStart, i));
+        const dayCards = thisWeek.filter((c) => c.card_date === dateStr);
+        return {
+          date: dateStr,
+          letter,
+          done: dayCards.some((c) => c.status === 'done'),
+          planned: dayCards.length > 0,
+          isToday: dateStr === todayStr,
+          isFuture: dateStr > todayStr,
+        };
+      }),
+    );
 
     setProgram(prog || null);
     setExercises(Array.isArray(exState) ? exState.filter((e) => e && e.display_name) : []);
@@ -328,6 +376,59 @@ export default function StatsScreen({ navigation }) {
     }
   };
 
+  // ── Coach insights: at most one per section, all derived from loaded state.
+  // Each is { text, seed } or null; tapping pre-seeds the Coach composer
+  // (nothing auto-sends — the athlete reviews the message first).
+
+  // (a) Progression: a lift whose weight hasn't moved AND hasn't been touched
+  //     in over 14 days. First match wins (list is most-recent-first).
+  const stallInsight = (() => {
+    for (const ex of exercises) {
+      const lastW = weightOf(ex?.last_logged);
+      const prevW = weightOf(ex?.prev_logged);
+      if (lastW == null || prevW == null || lastW !== prevW) continue;
+      const age = daysSince(ex?.last_seen_date);
+      if (age == null || age <= 14) continue;
+      const name = ex.display_name;
+      const since = fmtShortDate(ex.last_seen_date) || ex.last_seen_date.slice(0, 10);
+      return {
+        text: `${name} hasn't moved since ${since} — ask coach to adjust`,
+        seed: `My ${name} has stalled — can we adjust the plan?`,
+      };
+    }
+    return null;
+  })();
+
+  // (b) Adherence: under half the planned week done (only meaningful with ≥ 2 planned).
+  const adherenceInsight =
+    weekStats.planned >= 2 && weekStats.done / weekStats.planned < 0.5
+      ? {
+          text: `${weekStats.done} of ${weekStats.planned} sessions this week — replan?`,
+          seed: `I've only done ${weekStats.done} of ${weekStats.planned} sessions this week — help me replan the rest of the week.`,
+        }
+      : null;
+
+  // (c) Readiness: mean sleep_energy over the last 5 check-ins ≤ 2.4
+  //     (need ≥ 3 numeric entries so one rough morning doesn't trigger it).
+  const readinessInsight = (() => {
+    const vals = readiness
+      .slice(-5)
+      .map((r) => r?.sleep_energy)
+      .filter((v) => typeof v === 'number');
+    if (vals.length < 3) return null;
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+    if (mean > 2.4) return null;
+    return {
+      text: "Energy's been low — deload?",
+      seed: "My energy's been low all week — should we deload?",
+    };
+  })();
+
+  const openCoach = (seed) => {
+    if (typeof navigation?.navigate !== 'function') return;
+    navigation.navigate('Coach', { seed });
+  };
+
   // ── Shared bits ──
 
   const cardStyle = {
@@ -344,50 +445,114 @@ export default function StatsScreen({ navigation }) {
     <Text style={[styles.emptyLine, { color: colors.textSecondary }]}>{text}</Text>
   );
 
-  // ── 1. This week strip ──
+  // One-line coach insight row: thin gold left rule, muted text, chevron.
+  // Rendered as the last row of a section card; tap → Coach with a seed.
+  const InsightRow = ({ insight }) => {
+    if (!insight) return null;
+    const canNavigate = typeof navigation?.navigate === 'function';
+    return (
+      <TouchableOpacity
+        onPress={canNavigate ? () => openCoach(insight.seed) : undefined}
+        disabled={!canNavigate}
+        activeOpacity={0.6}
+        style={[styles.insightRow, { borderTopColor: hairline }]}
+      >
+        <View style={styles.insightRule} />
+        <Text style={[styles.insightText, { color: colors.textSecondary }]} numberOfLines={2}>
+          {insight.text}
+        </Text>
+        {canNavigate ? (
+          <Ionicons name="chevron-forward" size={13} color={colors.textSecondary} />
+        ) : null}
+      </TouchableOpacity>
+    );
+  };
 
-  const renderWeekStrip = () => {
+  // ── 1. Hero: "am I on track?" ──
+
+  const dotStyleFor = (d) => {
+    if (d.done) return { backgroundColor: GOLD };
+    if (d.planned && d.isFuture) {
+      return { borderWidth: 1.5, borderColor: 'rgba(212,175,55,0.55)', backgroundColor: 'transparent' };
+    }
+    if (d.planned) {
+      // planned but not done (today or missed) — hollow, muted
+      return {
+        borderWidth: 1.5,
+        borderColor: isDarkMode ? 'rgba(255,255,255,0.3)' : 'rgba(0,0,0,0.25)',
+        backgroundColor: 'transparent',
+      };
+    }
+    // rest day
+    return { backgroundColor: isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)' };
+  };
+
+  const renderHero = () => {
     const todayFocus = computeTodayFocus(program);
     const weekLine =
       program?.plan_exists && program?.current_week && program?.program_length_weeks
-        ? `wk ${program.current_week}/${program.program_length_weeks}`
+        ? `week ${program.current_week} of ${program.program_length_weeks}`
         : null;
-    const focusSub = program?.phase_name || weekLine || 'no plan yet';
+    const subBits = [
+      todayFocus ? `Today: ${todayFocus}` : null,
+      program?.phase_name || weekLine || (program ? null : 'no plan yet'),
+    ].filter(Boolean);
     return (
-      <View style={styles.tileRow}>
-        <View style={[styles.tile, cardStyle]}>
-          <Text style={[styles.tileValue, { color: colors.text }]}>
-            {weekStats.done}
-            <Text style={[styles.tileValueDim, { color: colors.textSecondary }]}> / {weekStats.planned}</Text>
-          </Text>
-          <Text style={[styles.tileLabel, { color: colors.textSecondary }]}>Sessions</Text>
+      <View style={[styles.heroCard, cardStyle]}>
+        <View style={styles.heroTopRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.heroKicker, { color: colors.textSecondary }]}>Sessions this week</Text>
+            <Text style={[styles.heroValue, { color: colors.text }]}>
+              {weekStats.done}
+              <Text style={[styles.heroValueDim, { color: colors.textSecondary }]}>
+                {` / ${weekStats.planned}`}
+              </Text>
+            </Text>
+          </View>
+          <View style={styles.heroStreak}>
+            <Text style={[styles.heroStreakValue, { color: weekStats.streak > 0 ? GOLD : colors.textSecondary }]}>
+              {weekStats.streak}
+              <Text style={styles.heroStreakUnit}>d</Text>
+            </Text>
+            <Text style={[styles.heroStreakLabel, { color: colors.textSecondary }]}>streak</Text>
+          </View>
         </View>
-        <View style={[styles.tile, cardStyle]}>
-          <Text style={[styles.tileValue, { color: weekStats.streak > 0 ? GOLD : colors.text }]}>
-            {weekStats.streak}
-            <Text style={[styles.tileValueDim, { color: colors.textSecondary }]}>d</Text>
-          </Text>
-          <Text style={[styles.tileLabel, { color: colors.textSecondary }]}>Streak</Text>
+
+        <View style={styles.heroDotsRow}>
+          {weekDays.map((d) => (
+            <View key={d.date} style={styles.heroDotCol}>
+              <Text
+                style={[
+                  styles.heroDotDay,
+                  { color: d.isToday ? GOLD : colors.textSecondary },
+                  d.isToday && { fontWeight: '800' },
+                ]}
+              >
+                {d.letter}
+              </Text>
+              <View style={[styles.heroDot, dotStyleFor(d)]} />
+            </View>
+          ))}
         </View>
-        <View style={[styles.tile, cardStyle]}>
-          <Text style={[styles.tileValue, { color: colors.text }]} numberOfLines={1}>
-            {todayFocus || '—'}
+
+        {subBits.length > 0 ? (
+          <Text style={[styles.heroSub, { color: colors.textSecondary }]} numberOfLines={1}>
+            {subBits.join(' · ')}
           </Text>
-          <Text style={[styles.tileLabel, { color: colors.textSecondary }]} numberOfLines={1}>
-            {focusSub}
-          </Text>
-        </View>
+        ) : null}
+
+        <InsightRow insight={adherenceInsight} />
       </View>
     );
   };
 
-  // ── 2. Progression (the hero) ──
+  // ── 2. Progression ──
 
   const renderDelta = (ex) => {
     const lastW = weightOf(ex?.last_logged);
     const prevW = weightOf(ex?.prev_logged);
     if (lastW != null && prevW != null && lastW > prevW) {
-      return <Text style={[styles.deltaText, { color: GOLD }]}>{`▲ ${trimNum(lastW - prevW)}`}</Text>;
+      return <Text style={[styles.deltaText, { color: GOLD }]}>{`▲ +${trimNum(lastW - prevW)}`}</Text>;
     }
     if (lastW != null && prevW != null && lastW < prevW) {
       return <Text style={[styles.deltaText, { color: colors.textSecondary }]}>{`▼ ${trimNum(prevW - lastW)}`}</Text>;
@@ -423,12 +588,40 @@ export default function StatsScreen({ navigation }) {
     );
   };
 
+  const renderProgressionBody = () => {
+    // Group under movement sub-headers only when the program actually has a
+    // split — and skip grouping entirely if every name falls in "Other".
+    const hasSplit = Array.isArray(program?.split) && program.split.length > 0;
+    if (!hasSplit) return exercises.map(renderProgressionRow);
+
+    const groups = new Map();
+    exercises.forEach((ex) => {
+      const b = bucketOf(ex?.display_name);
+      if (!groups.has(b)) groups.set(b, []);
+      groups.get(b).push(ex);
+    });
+    const buckets = BUCKET_ORDER.filter((b) => groups.has(b));
+    if (buckets.every((b) => b === 'Other')) return exercises.map(renderProgressionRow);
+
+    return buckets.map((b, gi) => (
+      <View key={b}>
+        <Text style={[styles.progGroupHeader, { color: colors.textSecondary }, gi > 0 && { marginTop: 12 }]}>
+          {b}
+        </Text>
+        {groups.get(b).map(renderProgressionRow)}
+      </View>
+    ));
+  };
+
   const renderProgression = () => (
     <View style={[styles.card, cardStyle]}>
       {exercises.length === 0 ? (
         <EmptyLine text="No logged lifts yet — finish a session card with weights and this fills in." />
       ) : (
-        exercises.map(renderProgressionRow)
+        <View>
+          {renderProgressionBody()}
+          <InsightRow insight={stallInsight} />
+        </View>
       )}
     </View>
   );
@@ -487,6 +680,7 @@ export default function StatsScreen({ navigation }) {
               {fmtShortDate(readiness[readiness.length - 1]?.check_date) || ''}
             </Text>
           </View>
+          <InsightRow insight={readinessInsight} />
         </View>
       )}
     </View>
@@ -611,8 +805,7 @@ export default function StatsScreen({ navigation }) {
           contentContainerStyle={styles.scrollContent}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={GOLD} />}
         >
-          <SectionHeader label="This week" />
-          {renderWeekStrip()}
+          {renderHero()}
 
           <SectionHeader label="Progression" />
           {renderProgression()}
@@ -651,7 +844,7 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: 16,
-    paddingTop: 4,
+    paddingTop: 14,
     paddingBottom: 120,
   },
 
@@ -660,7 +853,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 1.2,
     textTransform: 'uppercase',
-    marginTop: 20,
+    marginTop: 24,
     marginBottom: 8,
   },
   emptyLine: {
@@ -675,37 +868,110 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
 
-  // 1. Week strip
-  tileRow: {
+  // Coach insight row (shared): thin gold left rule, muted line, chevron.
+  insightRow: {
     flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
     gap: 8,
   },
-  tile: {
-    flex: 1,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingVertical: 12,
-    paddingHorizontal: 10,
-    alignItems: 'center',
+  insightRule: {
+    width: 2,
+    alignSelf: 'stretch',
+    borderRadius: 1,
+    backgroundColor: GOLD,
   },
-  tileValue: {
+  insightText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+
+  // 1. Hero
+  heroCard: {
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 16,
+  },
+  heroTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+  },
+  heroKicker: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1.2,
+    textTransform: 'uppercase',
+    marginBottom: 2,
+  },
+  heroValue: {
+    fontSize: 44,
+    fontWeight: '800',
+    letterSpacing: -1,
+    lineHeight: 48,
+  },
+  heroValueDim: {
+    fontSize: 22,
+    fontWeight: '600',
+    letterSpacing: -0.5,
+  },
+  heroStreak: {
+    alignItems: 'flex-end',
+    paddingBottom: 4,
+  },
+  heroStreakValue: {
     fontSize: 20,
     fontWeight: '800',
     letterSpacing: -0.5,
   },
-  tileValueDim: {
-    fontSize: 14,
+  heroStreakUnit: {
+    fontSize: 13,
     fontWeight: '600',
   },
-  tileLabel: {
+  heroStreakLabel: {
     fontSize: 10,
     fontWeight: '600',
     letterSpacing: 0.6,
     textTransform: 'uppercase',
-    marginTop: 4,
+    marginTop: 1,
+  },
+  heroDotsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 14,
+    paddingHorizontal: 4,
+  },
+  heroDotCol: {
+    alignItems: 'center',
+    gap: 6,
+  },
+  heroDotDay: {
+    fontSize: 10,
+    fontWeight: '600',
+    letterSpacing: 0.4,
+  },
+  heroDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  heroSub: {
+    fontSize: 12,
+    marginTop: 12,
   },
 
   // 2. Progression
+  progGroupHeader: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+    marginBottom: 2,
+    opacity: 0.9,
+  },
   progRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -732,7 +998,7 @@ const styles = StyleSheet.create({
   deltaText: {
     fontSize: 11,
     fontWeight: '700',
-    minWidth: 30,
+    minWidth: 34,
     textAlign: 'right',
   },
 

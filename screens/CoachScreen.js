@@ -20,6 +20,7 @@ import {
   TouchableOpacity,
   TextInput,
   KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Alert,
   Linking,
@@ -247,7 +248,7 @@ function MorningPreFlight({ colors, isDarkMode }) {
   );
 }
 
-export default function CoachScreen({ navigation }) {
+export default function CoachScreen({ navigation, route }) {
   const { colors, isDarkMode } = useTheme();
   const { isPremium, showPaywall } = useUser();
 
@@ -301,6 +302,14 @@ export default function CoachScreen({ navigation }) {
     fetchCards();
   }, [fetchCards]);
 
+  // Seed from a Stats insight row: prefill the composer once on mount so the
+  // athlete can review the message and send it themselves (never auto-send).
+  useEffect(() => {
+    const seed = route?.params?.seed;
+    if (typeof seed === 'string' && seed.length > 0) setInput(seed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Auto-scroll the feed on new messages / thinking state.
   useEffect(() => {
     const t = setTimeout(() => {
@@ -308,6 +317,16 @@ export default function CoachScreen({ navigation }) {
     }, 80);
     return () => clearTimeout(t);
   }, [messages, busy]);
+
+  // Auto-scroll when the keyboard opens, so the latest message stays visible.
+  useEffect(() => {
+    const sub = Keyboard.addListener('keyboardDidShow', () => {
+      setTimeout(() => {
+        feedRef.current?.scrollToEnd?.({ animated: true });
+      }, 50);
+    });
+    return () => sub.remove();
+  }, []);
 
   // ── Chat turn: coach-chat edge function ──
   const send = async () => sendText(input.trim());
@@ -991,5 +1010,32 @@ const styles = StyleSheet.create({
   },
   pfConfirmText: {
     fontSize: 13,
+  },
+  // ---- Composer ----
+  composer: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 8,
+    borderTopWidth: 1,
+  },
+  input: {
+    flex: 1,
+    minHeight: 44,
+    maxHeight: 120,
+    borderWidth: 1,
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    fontSize: 16,
+  },
+  sendButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#D4AF37',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

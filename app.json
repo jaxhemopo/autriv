@@ -3,7 +3,7 @@
     "name": "Autriv",
     "owner": "jaxhemopo",
     "slug": "autriv",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./assets/autriv_tile.png",
     "userInterfaceStyle": "dark",
@@ -50,7 +50,7 @@
       "**/*"
     ],
     "ios": {
-      "buildNumber": "7",
+      "buildNumber": "11",
       "bundleIdentifier": "com.autriv.app",
       "infoPlist": {
         "NSCameraUsageDescription": "This app uses the camera to scan barcodes and analyze food photos for nutrition tracking.",

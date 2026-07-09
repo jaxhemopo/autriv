@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, TextInput, Button, TouchableOpacity, Alert, ScrollView, StyleSheet, Linking, Switch, Image, Platform } from 'react-native';
+import { View, Text, TextInput, Button, TouchableOpacity, Alert, ScrollView, StyleSheet, Linking, Switch, Image, Platform, KeyboardAvoidingView } from 'react-native';
 import { supabase } from '../supabaseClient';
 import { Ionicons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
@@ -365,7 +365,10 @@ export default function OnboardingScreen({ navigation }) {
               user_id: trainingUserId,
               body_part: trimmedInjury.slice(0, 200),
               description: trimmedInjury.slice(0, 500),
-              severity: 'moderate',
+              // Must be one of 'note' | 'active' | 'severe' —
+              // biomechanics_ledger_severity_check rejects anything else
+              // (the previous 'moderate' made this insert fail every time).
+              severity: 'active',
               status: 'active',
             });
           if (injError) {
@@ -434,11 +437,40 @@ export default function OnboardingScreen({ navigation }) {
 
       const text = intakeText.trim();
       if (send && text.length > 0) {
+        // Best-effort fallback: if the edge function is unreachable or errors,
+        // stash the raw text in user_profiles.onboarding_tags so the user's
+        // answer isn't silently lost. Read-merge-write so we never clobber
+        // tags the intake extractor (or a previous run) already wrote.
+        const stashIntakeFallback = async (invokeErr) => {
+          console.warn('[onboarding] intake invoke warning:', invokeErr?.message || invokeErr);
+          try {
+            const { data: existingProfile } = await supabase
+              .from('user_profiles')
+              .select('onboarding_tags')
+              .eq('user_id', intakeUserId)
+              .single();
+            const existingTags =
+              (existingProfile && typeof existingProfile.onboarding_tags === 'object' && existingProfile.onboarding_tags) || {};
+            await supabase
+              .from('user_profiles')
+              .update({ onboarding_tags: { ...existingTags, intake_fallback_text: text } })
+              .eq('user_id', intakeUserId);
+          } catch (stashErr) {
+            console.warn('[onboarding] intake fallback stash failed:', stashErr?.message || stashErr);
+          }
+        };
+
         // Fire-and-forget: don't await. The function 200-noops on every
-        // failure path; onboarding never waits on a model call.
+        // failure path; onboarding never waits on a model call. NOTE:
+        // supabase-js resolves invoke() with { error } on HTTP failures
+        // (it only rejects on thrown/network errors), so both paths route
+        // to the fallback stash.
         supabase.functions
           .invoke('onboarding-intake', { body: { user_id: intakeUserId, text } })
-          .catch((e) => console.warn('[onboarding] intake invoke warning:', e?.message || e));
+          .then(({ error: invokeError }) => {
+            if (invokeError) return stashIntakeFallback(invokeError);
+          })
+          .catch((e) => stashIntakeFallback(e));
       }
 
       await finishOnboarding(intakeUserId);
@@ -451,7 +483,14 @@ export default function OnboardingScreen({ navigation }) {
   // Step renderers
   if (steps[step] === 'auth') {
     return (
-      <View style={styles.authContainer}>
+      <KeyboardAvoidingView
+        style={{ flex: 1, backgroundColor: '#1A1A1A' }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+      <ScrollView
+        contentContainerStyle={styles.authContainer}
+        keyboardShouldPersistTaps="handled"
+      >
         <Image
           source={require('../assets/autriv_logo.png')}
           style={styles.logo}
@@ -538,7 +577,8 @@ export default function OnboardingScreen({ navigation }) {
             {authMode === 'login' ? 'No account? Sign Up' : 'Have an account? Login'}
           </Text>
         </TouchableOpacity>
-      </View>
+      </ScrollView>
+      </KeyboardAvoidingView>
     );
   }
   if (steps[step] === 'profile') {
@@ -622,7 +662,14 @@ export default function OnboardingScreen({ navigation }) {
     };
 
     return (
-      <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 24, backgroundColor: '#1A1A1A' }}>
+      <KeyboardAvoidingView
+        style={{ flex: 1, backgroundColor: '#1A1A1A' }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+      <ScrollView
+        contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 24, backgroundColor: '#1A1A1A' }}
+        keyboardShouldPersistTaps="handled"
+      >
         <Text style={{ fontSize: 20, fontWeight: '700', marginBottom: 16, color: '#F5F5F5' }}>Profile</Text>
 
         {/* Unit Toggle */}
@@ -1054,6 +1101,7 @@ export default function OnboardingScreen({ navigation }) {
           <TouchableOpacity style={backButtonStyle} onPress={() => setStep(step - 1)}><Text style={backButtonText}>Back</Text></TouchableOpacity>
         </View>
       </ScrollView >
+      </KeyboardAvoidingView>
     );
   }
   if (steps[step] === 'activity') {
@@ -1425,7 +1473,14 @@ export default function OnboardingScreen({ navigation }) {
     );
 
     return (
-      <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 24, paddingTop: 60, backgroundColor: '#1A1A1A', paddingBottom: 60 }}>
+      <KeyboardAvoidingView
+        style={{ flex: 1, backgroundColor: '#1A1A1A' }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+      <ScrollView
+        contentContainerStyle={{ flexGrow: 1, padding: 24, paddingTop: 60, backgroundColor: '#1A1A1A', paddingBottom: 60 }}
+        keyboardShouldPersistTaps="handled"
+      >
         <Text style={{ fontSize: 22, fontWeight: '700', marginBottom: 4, textAlign: 'center', color: '#F5F5F5' }}>
           Training Profile
         </Text>
@@ -1624,6 +1679,7 @@ export default function OnboardingScreen({ navigation }) {
           </TouchableOpacity>
         </View>
       </ScrollView>
+      </KeyboardAvoidingView>
     );
   }
 
@@ -1633,7 +1689,14 @@ export default function OnboardingScreen({ navigation }) {
   // invoked fire-and-forget from handleIntakeFinish. Skip carries no penalty.
   if (steps[step] === 'intake') {
     return (
-      <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 24, paddingTop: 80, backgroundColor: '#1A1A1A', paddingBottom: 60 }}>
+      <KeyboardAvoidingView
+        style={{ flex: 1, backgroundColor: '#1A1A1A' }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+      <ScrollView
+        contentContainerStyle={{ flexGrow: 1, padding: 24, paddingTop: 80, backgroundColor: '#1A1A1A', paddingBottom: 60 }}
+        keyboardShouldPersistTaps="handled"
+      >
         <Text style={{ fontSize: 22, fontWeight: '700', marginBottom: 4, textAlign: 'center', color: '#F5F5F5' }}>
           One last thing
         </Text>
@@ -1698,6 +1761,7 @@ export default function OnboardingScreen({ navigation }) {
           </TouchableOpacity>
         </View>
       </ScrollView>
+      </KeyboardAvoidingView>
     );
   }
   return null;
@@ -1747,7 +1811,7 @@ const backButtonText = {
 // Styles for the auth screen
 const styles = StyleSheet.create({
   authContainer: {
-    flex: 1,
+    flexGrow: 1,
     justifyContent: 'center',
     alignItems: 'center',
     padding: 24,

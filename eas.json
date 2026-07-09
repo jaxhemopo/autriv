@@ -15,6 +15,7 @@
     "preview": {
       "distribution": "store",
       "developmentClient": false,
+      "autoIncrement": true,
       "ios": {
         "simulator": false,
         "resourceClass": "m-medium"
@@ -39,7 +40,7 @@
     "preview": {},
     "production": {
       "ios": {
-        "ascAppId": "6730040130"
+        "ascAppId": "6757311791"
       }
     }
   }

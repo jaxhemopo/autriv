@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -51,6 +51,86 @@ const formatDuration = (seconds) => {
   return `${m}m`;
 };
 
+// ---- Agentic "Today" helpers -------------------------------------------------
+// Structured surfaces for DOING, conversation for CHANGING: this screen shows
+// the plan and today's session; the Coach route is where the plan changes.
+
+// Local (not UTC) YYYY-MM-DD — mirrors CoachScreen's localToday().
+const localToday = () => {
+  const d = new Date();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${m}-${day}`;
+};
+
+const parseLocalDate = (s) => {
+  if (typeof s !== 'string') return null;
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+};
+
+const toLocalYMD = (d) => {
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${m}-${day}`;
+};
+
+const addDays = (date, n) => {
+  const d = new Date(date);
+  d.setDate(d.getDate() + n);
+  return d;
+};
+
+const daysBetween = (a, b) => Math.round((b.getTime() - a.getTime()) / 86400000);
+
+// split slots may be strings ("Push", "rest") or objects ({ focus: 'Push', ... }).
+const slotLabel = (slot) => {
+  if (slot == null) return null;
+  if (typeof slot === 'string') return slot;
+  if (typeof slot === 'object') {
+    return slot.focus || slot.name || slot.title || slot.label || slot.type || null;
+  }
+  return String(slot);
+};
+
+const isRestSlot = (slot) => {
+  const label = slotLabel(slot);
+  if (label == null) return true;
+  const l = String(label).toLowerCase();
+  return l.includes('rest') || l === 'off';
+};
+
+// Start of the current 7-day window: week_anchor_date walked forward to this week.
+// No program state → fall back to a Monday-start calendar week.
+const deriveWeekStart = (programState, todayD) => {
+  const anchor = parseLocalDate(programState?.week_anchor_date);
+  if (anchor) {
+    const diff = daysBetween(anchor, todayD);
+    return addDays(anchor, Math.floor(diff / 7) * 7);
+  }
+  const dow = (todayD.getDay() + 6) % 7;
+  return addDays(todayD, -dow);
+};
+
+// Card-type chip icons — kept in sync with CoachScreen's TYPE_ICONS.
+const AGENT_TYPE_ICONS = {
+  strength: 'barbell-outline',
+  mobility: 'body-outline',
+  'rehab-prehab': 'bandage-outline',
+  conditioning: 'walk-outline',
+};
+
+// Estimated time only if derivable from the card; minutes, tolerant of seconds.
+const estimateCardMinutes = (card) => {
+  if (!card) return null;
+  const direct = card.duration_minutes ?? card.estimated_minutes ?? card.est_minutes ?? card.estimated_duration;
+  if (typeof direct === 'number' && direct > 0) {
+    return direct > 240 ? Math.round(direct / 60) : Math.round(direct);
+  }
+  return null;
+};
+
 const TrainingScreen = ({ navigation }) => {
   const insets = useSafeAreaInsets() || { top: 0, bottom: 0, left: 0, right: 0 };
   const {
@@ -77,6 +157,109 @@ const TrainingScreen = ({ navigation }) => {
   // Fetch Nutrition Data for Context is now handled internally by useTrainingScreenData
   // const { todayMeals, dailySums, nutritionGoals, userProfile } = useNutritionData(navigation); // REMOVED to prevent loop
   const [showFocusModal, setShowFocusModal] = useState(false);
+
+  // ── Agentic "Today" state (agent_workout_cards + agent_program_state) ──
+  // Pattern-copied from CoachScreen: RLS-scoped reads with quiet error handling.
+  // Missing tables / RLS deny / network → degrade to the "build" hero, never crash.
+  const [agentCards, setAgentCards] = useState([]); // this week's cards
+  const [programState, setProgramState] = useState(null); // active agent_program_state row
+  const [agentLoaded, setAgentLoaded] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false); // demoted Library & tools section
+
+  const loadAgentToday = useCallback(async () => {
+    let state = null;
+    try {
+      const { data, error } = await supabase.from('agent_program_state').select('*');
+      if (error) {
+        console.warn('[TrainingScreen] agent_program_state fetch error:', error.message);
+      } else {
+        const rows = Array.isArray(data) ? data : [];
+        state =
+          rows.find((r) => r && (r.active === true || r.is_active === true || r.status === 'active')) ||
+          rows[0] ||
+          null;
+      }
+    } catch (err) {
+      console.warn('[TrainingScreen] agent_program_state fetch threw:', err?.message || err);
+    }
+    setProgramState(state);
+
+    try {
+      const todayD = parseLocalDate(localToday());
+      const weekStart = deriveWeekStart(state, todayD);
+      const { data, error } = await supabase
+        .from('agent_workout_cards')
+        .select('*')
+        .gte('card_date', toLocalYMD(weekStart))
+        .lte('card_date', toLocalYMD(addDays(weekStart, 6)))
+        .order('created_at', { ascending: true });
+      if (error) {
+        console.warn('[TrainingScreen] agent_workout_cards fetch error:', error.message);
+      } else {
+        setAgentCards(Array.isArray(data) ? data : []);
+      }
+    } catch (err) {
+      console.warn('[TrainingScreen] agent_workout_cards fetch threw:', err?.message || err);
+    }
+    setAgentLoaded(true);
+  }, []);
+
+  // Refetch on focus so "Mark done" in Coach reflects here immediately.
+  useFocusEffect(
+    useCallback(() => {
+      loadAgentToday();
+    }, [loadAgentToday])
+  );
+
+  // Pull-to-refresh covers both the legacy hook data and the agent surfaces.
+  const handleRefresh = useCallback(async () => {
+    await Promise.all([onRefresh(), loadAgentToday()]);
+  }, [onRefresh, loadAgentToday]);
+
+  // Derived "Today" view-model: today's card, today's split focus, week strip days.
+  const agentToday = useMemo(() => {
+    const todayYmd = localToday();
+    const todayD = parseLocalDate(todayYmd);
+    const split =
+      Array.isArray(programState?.split) && programState.split.length > 0 ? programState.split : null;
+    const anchor = parseLocalDate(programState?.week_anchor_date);
+
+    // today_focus = split[(today − week_anchor_date) mod split.length]
+    const focusFor = (dateD) => {
+      if (!split || !anchor) return null;
+      const idx = ((daysBetween(anchor, dateD) % split.length) + split.length) % split.length;
+      return split[idx];
+    };
+
+    const cardsFor = (ymd) => agentCards.filter((c) => c && c.card_date === ymd);
+    const todayCards = cardsFor(todayYmd);
+    const card = todayCards.find((c) => c.status !== 'skipped') || null;
+    const todaySlot = focusFor(todayD);
+    const todayIsRest = split && anchor ? isRestSlot(todaySlot) : false;
+
+    const weekStart = deriveWeekStart(programState, todayD);
+    const days = [];
+    for (let i = 0; i < 7; i += 1) {
+      const d = addDays(weekStart, i);
+      const ymd = toLocalYMD(d);
+      const dayCards = cardsFor(ymd);
+      days.push({
+        ymd,
+        date: d,
+        isToday: ymd === todayYmd,
+        done: dayCards.some((c) => c.status === 'done'),
+        rest: split && anchor ? isRestSlot(focusFor(d)) : false,
+      });
+    }
+
+    return {
+      card,
+      todayFocusLabel: slotLabel(todaySlot),
+      todayIsRest,
+      hasProgram: !!programState,
+      days,
+    };
+  }, [agentCards, programState]);
 
   const nudgeTrainingContext = React.useMemo(() => {
     // Find last cardio session
@@ -523,66 +706,200 @@ const TrainingScreen = ({ navigation }) => {
 
       <ScrollView
         style={styles.container}
-        contentContainerStyle={{ paddingBottom: 20, paddingTop: (insets?.top || 0) + 10 }}
+        contentContainerStyle={{ paddingBottom: 96, paddingTop: (insets?.top || 0) + 10 }}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={onRefresh}
+            onRefresh={handleRefresh}
             colors={['#D4AF37']}
             tintColor="#D4AF37"
           />
         }
       >
-        {/* Agentic coach entry — chat lane into the coach-chat edge function. */}
-        <TouchableOpacity
-          onPress={() => navigation.navigate('Coach')}
-          activeOpacity={0.8}
-          style={{ marginBottom: 16 }}
+        {/* HERO — Today's session. Structured surface for DOING; the card dock
+            and logging live in Coach, so every CTA routes there. */}
+        <View
+          style={[
+            styles.heroCard,
+            {
+              backgroundColor: isDarkMode ? '#222222' : '#FFFFFF',
+              borderColor: agentToday.card
+                ? '#D4AF37'
+                : (isDarkMode ? 'rgba(255,255,255,0.1)' : colors.border),
+            },
+          ]}
         >
-          <LinearGradient
-            colors={isDarkMode ? ['#333333', '#222222'] : ['#FFFFFF', '#F5F7FA']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={{
-              borderRadius: 16,
-              borderWidth: 1,
-              borderColor: '#D4AF37',
-              padding: 16,
-              flexDirection: 'row',
-              alignItems: 'center',
-              ...(isDarkMode ? {} : {
-                shadowColor: '#000',
-                shadowOffset: { width: 0, height: 2 },
-                shadowOpacity: 0.05,
-                shadowRadius: 8,
-                elevation: 3,
-              }),
-            }}
-          >
-            <View style={{
-              width: 44,
-              height: 44,
-              borderRadius: 22,
-              backgroundColor: 'rgba(212, 175, 55, 0.12)',
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginRight: 14,
-            }}>
-              <Ionicons name="chatbubbles" size={22} color="#D4AF37" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 12, fontWeight: '700', letterSpacing: 1.5, textTransform: 'uppercase', color: '#D4AF37', marginBottom: 2 }}>
-                Your Coach
+          <Text style={styles.heroKicker}>Today's session</Text>
+          {!agentLoaded ? (
+            <Text style={[styles.heroSub, { color: colors.textSecondary }]}>Loading today…</Text>
+          ) : agentToday.card ? (
+            <>
+              <View style={styles.heroTitleRow}>
+                <Text style={[styles.heroTitle, { flex: 1, color: colors.text }]} numberOfLines={2}>
+                  {agentToday.card.title || 'Session'}
+                </Text>
+                {typeof agentToday.card.workout_type === 'string' ? (
+                  <View style={styles.heroTypeChip}>
+                    <Ionicons
+                      name={AGENT_TYPE_ICONS[agentToday.card.workout_type] || 'clipboard-outline'}
+                      size={11}
+                      color="#D4AF37"
+                      style={{ marginRight: 4 }}
+                    />
+                    <Text style={styles.heroTypeChipText}>{agentToday.card.workout_type}</Text>
+                  </View>
+                ) : null}
+              </View>
+              {(() => {
+                const exercises = Array.isArray(agentToday.card.exercises) ? agentToday.card.exercises : [];
+                const names = exercises
+                  .map((ex) => (ex && typeof ex.name === 'string' ? ex.name : null))
+                  .filter(Boolean);
+                const preview = names.slice(0, 4);
+                const est = estimateCardMinutes(agentToday.card);
+                return (
+                  <>
+                    <Text style={[styles.heroMeta, { color: colors.textSecondary }]}>
+                      {exercises.length} exercise{exercises.length === 1 ? '' : 's'}
+                      {est ? ` · ~${est} min` : ''}
+                    </Text>
+                    {preview.length > 0 && (
+                      <Text style={[styles.heroPreview, { color: colors.textSecondary }]} numberOfLines={2}>
+                        {preview.join(' · ')}
+                        {names.length > preview.length ? `  +${names.length - preview.length} more` : ''}
+                      </Text>
+                    )}
+                  </>
+                );
+              })()}
+              {agentToday.card.status === 'done' ? (
+                <View style={styles.heroDoneRow}>
+                  <Ionicons name="checkmark-circle" size={18} color="#D4AF37" style={{ marginRight: 6 }} />
+                  <Text style={styles.heroDoneText}>Done — nice work</Text>
+                </View>
+              ) : (
+                <TouchableOpacity onPress={() => navigation.navigate('Coach')} activeOpacity={0.85}>
+                  <LinearGradient
+                    colors={['#D4AF37', '#BF953F']}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 0, y: 1 }}
+                    style={styles.heroCta}
+                  >
+                    <Ionicons name="play" size={18} color="#1A1A1A" />
+                    <Text style={styles.heroCtaText}>Start today's session</Text>
+                  </LinearGradient>
+                </TouchableOpacity>
+              )}
+            </>
+          ) : agentToday.todayIsRest ? (
+            <>
+              <Text style={[styles.heroTitle, { color: colors.text }]}>Rest day</Text>
+              <Text style={[styles.heroSub, { color: colors.textSecondary }]}>
+                Recovery is part of the plan. Nothing to do here — walk, stretch, eat well.
               </Text>
-              <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
-                Build today's session, adapt the plan, or just talk
+            </>
+          ) : (
+            <>
+              <Text style={[styles.heroTitle, { color: colors.text }]}>
+                {agentToday.todayFocusLabel ? `${agentToday.todayFocusLabel} day` : 'No session yet'}
               </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={20} color="#D4AF37" />
-          </LinearGradient>
+              <Text style={[styles.heroSub, { color: colors.textSecondary }]}>
+                {agentToday.todayFocusLabel
+                  ? 'Your plan calls for training today — the coach can build it in seconds.'
+                  : 'Ask the coach to put together a session that fits today.'}
+              </Text>
+              <TouchableOpacity onPress={() => navigation.navigate('Coach')} activeOpacity={0.85}>
+                <LinearGradient
+                  colors={['#D4AF37', '#BF953F']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 0, y: 1 }}
+                  style={styles.heroCta}
+                >
+                  <Ionicons name="construct-outline" size={18} color="#1A1A1A" />
+                  <Text style={styles.heroCtaText}>Build today's session</Text>
+                </LinearGradient>
+              </TouchableOpacity>
+            </>
+          )}
+        </View>
+
+        {/* WEEK STRIP — done ✓ (gold fill), today (gold ring), upcoming (muted), rest (dimmer) */}
+        <View style={styles.weekStrip}>
+          {agentToday.hasProgram && (programState?.current_week || programState?.phase_name) ? (
+            <Text style={styles.weekLabel}>
+              {programState?.current_week ? `Week ${programState.current_week}` : 'This week'}
+              {programState?.phase_name ? ` · ${programState.phase_name}` : ''}
+            </Text>
+          ) : null}
+          <View style={styles.weekRow}>
+            {agentToday.days.map((day) => (
+              <View key={day.ymd} style={[styles.weekDay, day.rest && !day.done && { opacity: 0.35 }]}>
+                <Text style={[styles.weekDayLetter, { color: day.isToday ? '#D4AF37' : colors.textSecondary }]}>
+                  {day.date.toLocaleDateString('en-US', { weekday: 'narrow' })}
+                </Text>
+                <View
+                  style={[
+                    styles.weekDot,
+                    day.done
+                      ? { backgroundColor: '#D4AF37', borderColor: '#D4AF37' }
+                      : day.isToday
+                        ? { borderColor: '#D4AF37', borderWidth: 2, backgroundColor: 'transparent' }
+                        : {
+                            borderColor: isDarkMode ? 'rgba(255,255,255,0.15)' : colors.border,
+                            backgroundColor: 'transparent',
+                          },
+                  ]}
+                >
+                  {day.done ? (
+                    <Ionicons name="checkmark" size={14} color="#1A1A1A" />
+                  ) : (
+                    <Text style={[styles.weekDotText, { color: day.isToday ? '#D4AF37' : colors.textSecondary }]}>
+                      {day.date.getDate()}
+                    </Text>
+                  )}
+                </View>
+              </View>
+            ))}
+          </View>
+        </View>
+
+        {/* Feedback Alert */}
+        <FeedbackAlert
+          feedback={feedbackItems}
+          onDismiss={dismissFeedback}
+          onPress={(item) => {
+            if (item.action === 'start_workout') {
+              // Optional: Handle specific actions
+            }
+          }}
+        />
+
+        {/* LIBRARY & TOOLS — demoted manual surfaces: generator, builder,
+            programs, folders, history, ProgramScout. Everything stays reachable. */}
+        <TouchableOpacity
+          style={[
+            styles.libraryToggle,
+            {
+              backgroundColor: isDarkMode ? '#222222' : '#FFFFFF',
+              borderColor: isDarkMode ? 'rgba(255,255,255,0.1)' : colors.border,
+            },
+          ]}
+          onPress={() => setLibraryOpen((v) => !v)}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="albums-outline" size={18} color="#D4AF37" style={{ marginRight: 12 }} />
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.libraryToggleTitle, { color: colors.text }]}>Library & tools</Text>
+            <Text style={[styles.libraryToggleSub, { color: colors.textSecondary }]}>
+              Generate, build, programs, folders, history
+            </Text>
+          </View>
+          <Ionicons name={libraryOpen ? 'chevron-up' : 'chevron-down'} size={18} color={colors.textSecondary} />
         </TouchableOpacity>
 
+        {libraryOpen && (
+        <>
         <ProgramScout
           message={activeTrainingNudge?.text}
           actionText={activeTrainingNudge?.actionLabel}
@@ -597,17 +914,6 @@ const TrainingScreen = ({ navigation }) => {
             } else {
               // Default Action: Trigger Session / Warmup
               handleTriggerSession();
-            }
-          }}
-        />
-
-        {/* Feedback Alert */}
-        <FeedbackAlert
-          feedback={feedbackItems}
-          onDismiss={dismissFeedback}
-          onPress={(item) => {
-            if (item.action === 'start_workout') {
-              // Optional: Handle specific actions
             }
           }}
         />
@@ -1151,8 +1457,31 @@ const TrainingScreen = ({ navigation }) => {
             ) : null}
           </View>
         </LinearGradient>
+        </>
+        )}
 
       </ScrollView>
+
+      {/* COACH DOCK — pinned pill; conversation is where the plan CHANGES */}
+      <TouchableOpacity
+        style={[
+          styles.coachDock,
+          { backgroundColor: isDarkMode ? '#222222' : '#FFFFFF', borderColor: '#D4AF37' },
+        ]}
+        onPress={() => navigation.navigate('Coach')}
+        activeOpacity={0.85}
+      >
+        <View style={styles.coachDockIcon}>
+          <Ionicons name="chatbubbles" size={18} color="#D4AF37" />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.coachDockTitle, { color: colors.text }]}>Ask coach</Text>
+          <Text style={[styles.coachDockSub, { color: colors.textSecondary }]} numberOfLines={1}>
+            Change today · swap an exercise · short on time
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color="#D4AF37" />
+      </TouchableOpacity>
 
       {/* Workout Menu Modal */}
       <Modal
@@ -2494,6 +2823,179 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '500',
     textAlign: 'center',
+  },
+  // ---- Agentic "Today" home ----
+  heroCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 18,
+    marginBottom: 16,
+  },
+  heroKicker: {
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 1.5,
+    textTransform: 'uppercase',
+    color: '#D4AF37',
+    marginBottom: 8,
+  },
+  heroTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 4,
+  },
+  heroTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+  },
+  heroTypeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#D4AF37',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  heroTypeChipText: {
+    color: '#D4AF37',
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+  },
+  heroMeta: {
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 2,
+  },
+  heroPreview: {
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 4,
+  },
+  heroSub: {
+    fontSize: 14,
+    lineHeight: 20,
+    marginTop: 2,
+  },
+  heroCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 12,
+    paddingVertical: 14,
+    marginTop: 14,
+    shadowColor: '#D4AF37',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 6,
+  },
+  heroCtaText: {
+    color: '#1A1A1A',
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+  },
+  heroDoneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 14,
+  },
+  heroDoneText: {
+    color: '#D4AF37',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  weekStrip: {
+    marginBottom: 16,
+  },
+  weekLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 1.2,
+    textTransform: 'uppercase',
+    color: '#D4AF37',
+    marginBottom: 10,
+  },
+  weekRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  weekDay: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  weekDayLetter: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginBottom: 6,
+  },
+  weekDot: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  weekDotText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  libraryToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 16,
+    marginBottom: 16,
+  },
+  libraryToggleTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  libraryToggleSub: {
+    fontSize: 12,
+    marginTop: 2,
+  },
+  coachDock: {
+    position: 'absolute',
+    left: 20,
+    right: 20,
+    bottom: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    gap: 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 10,
+    elevation: 8,
+  },
+  coachDockIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(212, 175, 55, 0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  coachDockTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  coachDockSub: {
+    fontSize: 11,
+    marginTop: 1,
   },
 });
 

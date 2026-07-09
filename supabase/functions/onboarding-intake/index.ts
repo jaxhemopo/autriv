@@ -203,7 +203,7 @@ serve(async (req) => {
         user_id: b.user_id,
         body_part: inj.body_part,
         description: inj.description,
-        severity: "moderate",
+        severity: "active", // FIX: "moderate" violates the severity CHECK (note|active|severe) — inserts silently failed
         status: "active",
       });
       if (error) {
