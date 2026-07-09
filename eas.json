@@ -7,6 +7,10 @@
     "development": {
       "developmentClient": true,
       "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://obxooyvmaxyypvdnqpgd.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9ieG9veXZtYXh5eXB2ZG5xcGdkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjczNTQ3NzYsImV4cCI6MjA4MjkzMDc3Nn0.X79Bpa20S7lx4vR2YSq0hf339he7wux9p9dbf0rm4xw"
+      },
       "ios": {
         "simulator": false,
         "resourceClass": "m-medium"
