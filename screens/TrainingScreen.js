@@ -7,12 +7,19 @@
 //
 // Null-safe everywhere (CoachScreen/StatsScreen convention): missing tables /
 // RLS deny / network degrade silently to empty sections, never a crash.
+//
+// Design Foundation:
+// - INSTANT: skeleton placeholders while agent data loads; haptics on taps.
+// - MOTION: PressableScale on tappables; fade + translateY entrance on load.
+// - ONE GOLD: exactly one gold-filled element — the hero CTA gradient.
+//   Everything else uses gold only as thin borders, icons, or text.
+// - Spacing/radius/type come from theme/tokens.js.
 
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
-  TouchableOpacity,
+  Pressable,
   ScrollView,
   StyleSheet,
   RefreshControl,
@@ -21,10 +28,92 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
+import * as Haptics from 'expo-haptics';
+import Animated, {
+  useSharedValue,
+  useAnimatedStyle,
+  withSpring,
+  withTiming,
+  withRepeat,
+  cancelAnimation,
+} from 'react-native-reanimated';
 import { useTheme } from '../context/ThemeContext';
+import { space, radius, type, motion, screenPadding } from '../theme/tokens';
 import { supabase } from '../supabaseClient';
 
 const GOLD = '#D4AF37';
+
+// ---- Haptics (installed; wrapped so a simulator/device quirk never throws) ----
+
+const triggerHaptic = (strength) => {
+  try {
+    const style =
+      strength === 'medium'
+        ? Haptics.ImpactFeedbackStyle.Medium
+        : Haptics.ImpactFeedbackStyle.Light;
+    Haptics.impactAsync(style).catch(() => {});
+  } catch (err) {
+    // Haptics unavailable — never let feedback break a tap.
+  }
+};
+
+// ---- Motion primitives ---------------------------------------------------------
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+
+// Reusable press affordance: scale to 0.97 on press-in with the tokens.motion
+// press spring, back to 1 on release. Fires a haptic on press.
+const PressableScale = ({ style, onPress, hapticStyle = 'light', children, ...rest }) => {
+  const scale = useSharedValue(1);
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+  return (
+    <AnimatedPressable
+      style={[style, animatedStyle]}
+      onPressIn={() => {
+        scale.value = withSpring(0.97, motion.press);
+      }}
+      onPressOut={() => {
+        scale.value = withSpring(1, motion.press);
+      }}
+      onPress={(e) => {
+        triggerHaptic(hapticStyle);
+        if (onPress) onPress(e);
+      }}
+      {...rest}
+    >
+      {children}
+    </AnimatedPressable>
+  );
+};
+
+// Content entrance once data arrives: fade in + translateY 8→0 over motion.fadeInMs.
+const FadeSlideIn = ({ children, style }) => {
+  const progress = useSharedValue(0);
+  useEffect(() => {
+    progress.value = withTiming(1, { duration: motion.fadeInMs });
+    return () => cancelAnimation(progress);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: progress.value,
+    transform: [{ translateY: (1 - progress.value) * 8 }],
+  }));
+  return <Animated.View style={[style, animatedStyle]}>{children}</Animated.View>;
+};
+
+// Subtle pulsing wrapper for skeleton placeholders (no spinners on empty layout).
+const SkeletonPulse = ({ children, style }) => {
+  const pulse = useSharedValue(0.45);
+  useEffect(() => {
+    pulse.value = withRepeat(withTiming(1, { duration: 800 }), -1, true);
+    return () => cancelAnimation(pulse);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const animatedStyle = useAnimatedStyle(() => ({ opacity: pulse.value }));
+  return <Animated.View style={[style, animatedStyle]}>{children}</Animated.View>;
+};
 
 // ---- Date helpers ------------------------------------------------------------
 
@@ -387,9 +476,10 @@ const TrainingScreen = ({ navigation }) => {
   }, [recentCards, programState]);
 
   const hairline = isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)';
+  const skeletonTone = isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)';
   const cardSurface = {
     backgroundColor: isDarkMode ? '#222222' : '#FFFFFF',
-    borderColor: isDarkMode ? 'rgba(255,255,255,0.1)' : colors.border,
+    borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : colors.border,
   };
 
   const askCoach = (seed) => navigation.navigate('Coach', { seed });
@@ -401,9 +491,10 @@ const TrainingScreen = ({ navigation }) => {
 
   const renderStatusPill = (card) => {
     if (card?.status === 'done') {
+      // Gold as accent only (border + text) — no gold fill outside the hero CTA.
       return (
-        <View style={[styles.statusPill, { backgroundColor: 'rgba(212,175,55,0.12)' }]}>
-          <Ionicons name="checkmark-circle" size={12} color={GOLD} style={{ marginRight: 4 }} />
+        <View style={[styles.statusPill, { borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(212,175,55,0.5)' }]}>
+          <Ionicons name="checkmark-circle" size={12} color={GOLD} style={{ marginRight: space.xs }} />
           <Text style={[styles.statusPillText, { color: GOLD }]}>Done</Text>
         </View>
       );
@@ -426,12 +517,11 @@ const TrainingScreen = ({ navigation }) => {
   const renderRecentRow = (card, i, rows) => {
     const key = card?.id || `${card?.card_date}-${i}`;
     const expanded = !!expandedIds[key];
-    const type = typeof card?.workout_type === 'string' ? card.workout_type : null;
+    const type_ = typeof card?.workout_type === 'string' ? card.workout_type : null;
     const exercises = Array.isArray(card?.exercises) ? card.exercises : [];
     return (
-      <TouchableOpacity
+      <PressableScale
         key={key}
-        activeOpacity={0.7}
         onPress={() => toggleExpanded(key)}
         style={[styles.recentRow, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: hairline }]}
       >
@@ -442,15 +532,15 @@ const TrainingScreen = ({ navigation }) => {
           <Text style={[styles.recentTitle, { color: colors.text }]} numberOfLines={1}>
             {card?.title || 'Session'}
           </Text>
-          {type ? (
+          {type_ ? (
             <View style={styles.recentTypeChip}>
               <Ionicons
-                name={AGENT_TYPE_ICONS[type] || 'clipboard-outline'}
+                name={AGENT_TYPE_ICONS[type_] || 'clipboard-outline'}
                 size={10}
                 color={GOLD}
                 style={{ marginRight: 3 }}
               />
-              <Text style={styles.recentTypeChipText}>{type}</Text>
+              <Text style={styles.recentTypeChipText}>{type_}</Text>
             </View>
           ) : null}
           {renderStatusPill(card)}
@@ -479,9 +569,31 @@ const TrainingScreen = ({ navigation }) => {
             No exercise detail on this one.
           </Text>
         )}
-      </TouchableOpacity>
+      </PressableScale>
     );
   };
+
+  // Hero-shaped skeleton + strip placeholder while agent data loads. Subtle
+  // pulsing opacity — never an ActivityIndicator on an empty layout.
+  const renderSkeleton = () => (
+    <SkeletonPulse>
+      <View style={[styles.heroCard, cardSurface]}>
+        <View style={[styles.skelBar, { backgroundColor: skeletonTone, width: 110 }]} />
+        <View style={[styles.skelBar, styles.skelBarTitle, { backgroundColor: skeletonTone }]} />
+        <View style={[styles.skelBar, { backgroundColor: skeletonTone, width: 160 }]} />
+        <View style={[styles.skelCta, { backgroundColor: skeletonTone }]} />
+      </View>
+      <View style={styles.weekStrip}>
+        <View style={styles.weekRow}>
+          {WEEKDAYS.map((w) => (
+            <View key={w} style={styles.weekDay}>
+              <View style={[styles.skelDot, { backgroundColor: skeletonTone }]} />
+            </View>
+          ))}
+        </View>
+      </View>
+    </SkeletonPulse>
+  );
 
   const intentText = weekEpisode?.outlook || weekEpisode?.summary || null;
   const goalWeeks = nearestGoal ? weeksLeft(nearestGoal.deadline) : null;
@@ -491,7 +603,7 @@ const TrainingScreen = ({ navigation }) => {
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScrollView
         style={styles.container}
-        contentContainerStyle={{ paddingBottom: 96, paddingTop: (insets?.top || 0) + 10 }}
+        contentContainerStyle={{ paddingBottom: 96, paddingTop: (insets?.top || 0) + space.md }}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -502,232 +614,237 @@ const TrainingScreen = ({ navigation }) => {
           />
         }
       >
-        {/* HERO — Today's session. Structured surface for DOING; the card dock
-            and logging live in Coach, so every CTA routes there. */}
-        <View
-          style={[
-            styles.heroCard,
-            {
-              backgroundColor: isDarkMode ? '#222222' : '#FFFFFF',
-              borderColor: agentToday.card
-                ? GOLD
-                : (isDarkMode ? 'rgba(255,255,255,0.1)' : colors.border),
-            },
-          ]}
-        >
-          <Text style={styles.heroKicker}>Today's session</Text>
-          {!agentLoaded ? (
-            <Text style={[styles.heroSub, { color: colors.textSecondary }]}>Loading today…</Text>
-          ) : agentToday.card ? (
-            <>
-              <View style={styles.heroTitleRow}>
-                <Text style={[styles.heroTitle, { flex: 1, color: colors.text }]} numberOfLines={2}>
-                  {agentToday.card.title || 'Session'}
+        {!agentLoaded ? (
+          renderSkeleton()
+        ) : (
+          <FadeSlideIn>
+            {/* HERO — Today's session. Structured surface for DOING; the card dock
+                and logging live in Coach, so every CTA routes there. */}
+            <View
+              style={[
+                styles.heroCard,
+                cardSurface,
+                agentToday.card ? { borderColor: GOLD } : null,
+              ]}
+            >
+              <Text style={styles.heroKicker}>Today's session</Text>
+              {agentToday.card ? (
+                <>
+                  <View style={styles.heroTitleRow}>
+                    <Text style={[styles.heroTitle, { flex: 1, color: colors.text }]} numberOfLines={2}>
+                      {agentToday.card.title || 'Session'}
+                    </Text>
+                    {typeof agentToday.card.workout_type === 'string' ? (
+                      <View style={styles.heroTypeChip}>
+                        <Ionicons
+                          name={AGENT_TYPE_ICONS[agentToday.card.workout_type] || 'clipboard-outline'}
+                          size={11}
+                          color={GOLD}
+                          style={{ marginRight: space.xs }}
+                        />
+                        <Text style={styles.heroTypeChipText}>{agentToday.card.workout_type}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  {(() => {
+                    const exercises = Array.isArray(agentToday.card.exercises) ? agentToday.card.exercises : [];
+                    const names = exercises
+                      .map((ex) => (ex && typeof ex.name === 'string' ? ex.name : null))
+                      .filter(Boolean);
+                    const preview = names.slice(0, 4);
+                    const est = estimateCardMinutes(agentToday.card);
+                    return (
+                      <>
+                        <Text style={[styles.heroMeta, { color: colors.textSecondary }]}>
+                          {exercises.length} exercise{exercises.length === 1 ? '' : 's'}
+                          {est ? ` · ~${est} min` : ''}
+                        </Text>
+                        {preview.length > 0 && (
+                          <Text style={[styles.heroPreview, { color: colors.textSecondary }]} numberOfLines={2}>
+                            {preview.join(' · ')}
+                            {names.length > preview.length ? `  +${names.length - preview.length} more` : ''}
+                          </Text>
+                        )}
+                      </>
+                    );
+                  })()}
+                  {agentToday.card.status === 'done' ? (
+                    <View style={styles.heroDoneRow}>
+                      <Ionicons name="checkmark-circle" size={18} color={GOLD} style={{ marginRight: 6 }} />
+                      <Text style={styles.heroDoneText}>Done — nice work</Text>
+                    </View>
+                  ) : (
+                    <PressableScale
+                      onPress={() => navigation.navigate('Coach')}
+                      hapticStyle="medium"
+                    >
+                      {/* THE one gold-filled element on this screen. */}
+                      <LinearGradient
+                        colors={[GOLD, '#BF953F']}
+                        start={{ x: 0, y: 0 }}
+                        end={{ x: 0, y: 1 }}
+                        style={styles.heroCta}
+                      >
+                        <Ionicons name="play" size={18} color="#1A1A1A" />
+                        <Text style={styles.heroCtaText}>Start today's session</Text>
+                      </LinearGradient>
+                    </PressableScale>
+                  )}
+                </>
+              ) : agentToday.todayIsRest ? (
+                <>
+                  <Text style={[styles.heroTitle, { color: colors.text }]}>Rest day</Text>
+                  <Text style={[styles.heroSub, { color: colors.textSecondary }]}>
+                    Recovery is part of the plan. Nothing to do here — walk, stretch, eat well.
+                  </Text>
+                </>
+              ) : (
+                <>
+                  <Text style={[styles.heroTitle, { color: colors.text }]}>
+                    {agentToday.todayFocusLabel ? `${agentToday.todayFocusLabel} day` : 'No session yet'}
+                  </Text>
+                  <Text style={[styles.heroSub, { color: colors.textSecondary }]}>
+                    {agentToday.todayFocusLabel
+                      ? 'Your plan calls for training today — the coach can build it in seconds.'
+                      : 'Ask the coach to put together a session that fits today.'}
+                  </Text>
+                  <PressableScale
+                    onPress={() => navigation.navigate('Coach')}
+                    hapticStyle="medium"
+                  >
+                    {/* THE one gold-filled element on this screen. */}
+                    <LinearGradient
+                      colors={[GOLD, '#BF953F']}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 0, y: 1 }}
+                      style={styles.heroCta}
+                    >
+                      <Ionicons name="construct-outline" size={18} color="#1A1A1A" />
+                      <Text style={styles.heroCtaText}>Build today's session</Text>
+                    </LinearGradient>
+                  </PressableScale>
+                </>
+              )}
+            </View>
+
+            {/* WEEK STRIP — done (gold ring + gold check), today (gold ring),
+                upcoming (muted), rest (dimmer). Gold as accent, never a fill. */}
+            <View style={styles.weekStrip}>
+              {agentToday.hasProgram && (programState?.current_week || programState?.phase_name) ? (
+                <Text style={styles.weekLabel}>
+                  {programState?.current_week ? `Week ${programState.current_week}` : 'This week'}
+                  {programState?.phase_name ? ` · ${programState.phase_name}` : ''}
                 </Text>
-                {typeof agentToday.card.workout_type === 'string' ? (
-                  <View style={styles.heroTypeChip}>
-                    <Ionicons
-                      name={AGENT_TYPE_ICONS[agentToday.card.workout_type] || 'clipboard-outline'}
-                      size={11}
-                      color={GOLD}
-                      style={{ marginRight: 4 }}
-                    />
-                    <Text style={styles.heroTypeChipText}>{agentToday.card.workout_type}</Text>
+              ) : null}
+              <View style={styles.weekRow}>
+                {agentToday.days.map((day) => (
+                  <View key={day.ymd} style={[styles.weekDay, day.rest && !day.done && { opacity: 0.35 }]}>
+                    <Text style={[styles.weekDayLetter, { color: day.isToday ? GOLD : colors.textSecondary }]}>
+                      {WEEKDAYS[day.date.getDay()][0]}
+                    </Text>
+                    <View
+                      style={[
+                        styles.weekDot,
+                        day.done
+                          ? { borderColor: GOLD, borderWidth: 2, backgroundColor: 'transparent' }
+                          : day.isToday
+                            ? { borderColor: GOLD, borderWidth: 2, backgroundColor: 'transparent' }
+                            : {
+                                borderColor: hairline,
+                                backgroundColor: 'transparent',
+                              },
+                      ]}
+                    >
+                      {day.done ? (
+                        <Ionicons name="checkmark" size={14} color={GOLD} />
+                      ) : (
+                        <Text style={[styles.weekDotText, { color: day.isToday ? GOLD : colors.textSecondary }]}>
+                          {day.date.getDate()}
+                        </Text>
+                      )}
+                    </View>
+                  </View>
+                ))}
+              </View>
+            </View>
+
+            {/* QUICK-ASK CHIPS — one tap pre-seeds the Coach composer; nothing auto-sends. */}
+            <View style={styles.chipWrap}>
+              {QUICK_ASKS.map((qa) => (
+                <PressableScale
+                  key={qa.label}
+                  onPress={() => askCoach(qa.seed)}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: 'transparent',
+                      borderColor: 'rgba(212,175,55,0.35)',
+                    },
+                  ]}
+                >
+                  <Text style={[styles.chipText, { color: colors.text }]}>{qa.label}</Text>
+                </PressableScale>
+              ))}
+            </View>
+
+            {/* THIS WEEK'S INTENT — the coach's weekly outlook + the nearest goal.
+                Hidden entirely when neither exists. */}
+            {showIntentCard && (
+              <View style={[styles.intentCard, cardSurface]}>
+                <Text style={styles.sectionKicker}>This week's intent</Text>
+                {intentText ? (
+                  <Text style={[styles.intentText, { color: colors.text }]}>{intentText}</Text>
+                ) : null}
+                {nearestGoal && goalWeeks != null ? (
+                  <View
+                    style={[
+                      styles.goalRow,
+                      intentText
+                        ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: hairline }
+                        : null,
+                    ]}
+                  >
+                    <Text
+                      style={[styles.goalText, { color: colors.textSecondary }]}
+                      numberOfLines={1}
+                    >
+                      {nearestGoal.goal_text}
+                    </Text>
+                    <Text style={[styles.goalWeeks, { color: goalWeeks <= 2 ? GOLD : colors.textSecondary }]}>
+                      {goalWeeks} weeks
+                    </Text>
                   </View>
                 ) : null}
               </View>
-              {(() => {
-                const exercises = Array.isArray(agentToday.card.exercises) ? agentToday.card.exercises : [];
-                const names = exercises
-                  .map((ex) => (ex && typeof ex.name === 'string' ? ex.name : null))
-                  .filter(Boolean);
-                const preview = names.slice(0, 4);
-                const est = estimateCardMinutes(agentToday.card);
-                return (
-                  <>
-                    <Text style={[styles.heroMeta, { color: colors.textSecondary }]}>
-                      {exercises.length} exercise{exercises.length === 1 ? '' : 's'}
-                      {est ? ` · ~${est} min` : ''}
-                    </Text>
-                    {preview.length > 0 && (
-                      <Text style={[styles.heroPreview, { color: colors.textSecondary }]} numberOfLines={2}>
-                        {preview.join(' · ')}
-                        {names.length > preview.length ? `  +${names.length - preview.length} more` : ''}
-                      </Text>
-                    )}
-                  </>
-                );
-              })()}
-              {agentToday.card.status === 'done' ? (
-                <View style={styles.heroDoneRow}>
-                  <Ionicons name="checkmark-circle" size={18} color={GOLD} style={{ marginRight: 6 }} />
-                  <Text style={styles.heroDoneText}>Done — nice work</Text>
-                </View>
+            )}
+
+            {/* RECENT SESSIONS — last 14 days of cards before today; tap to expand. */}
+            <View style={[styles.recentCard, cardSurface]}>
+              <Text style={styles.sectionKicker}>Recent sessions</Text>
+              {recentGroups.length === 0 ? (
+                <Text style={[styles.recentEmpty, { color: colors.textSecondary }]}>
+                  Finished sessions will show up here.
+                </Text>
               ) : (
-                <TouchableOpacity onPress={() => navigation.navigate('Coach')} activeOpacity={0.85}>
-                  <LinearGradient
-                    colors={[GOLD, '#BF953F']}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 0, y: 1 }}
-                    style={styles.heroCta}
-                  >
-                    <Ionicons name="play" size={18} color="#1A1A1A" />
-                    <Text style={styles.heroCtaText}>Start today's session</Text>
-                  </LinearGradient>
-                </TouchableOpacity>
-              )}
-            </>
-          ) : agentToday.todayIsRest ? (
-            <>
-              <Text style={[styles.heroTitle, { color: colors.text }]}>Rest day</Text>
-              <Text style={[styles.heroSub, { color: colors.textSecondary }]}>
-                Recovery is part of the plan. Nothing to do here — walk, stretch, eat well.
-              </Text>
-            </>
-          ) : (
-            <>
-              <Text style={[styles.heroTitle, { color: colors.text }]}>
-                {agentToday.todayFocusLabel ? `${agentToday.todayFocusLabel} day` : 'No session yet'}
-              </Text>
-              <Text style={[styles.heroSub, { color: colors.textSecondary }]}>
-                {agentToday.todayFocusLabel
-                  ? 'Your plan calls for training today — the coach can build it in seconds.'
-                  : 'Ask the coach to put together a session that fits today.'}
-              </Text>
-              <TouchableOpacity onPress={() => navigation.navigate('Coach')} activeOpacity={0.85}>
-                <LinearGradient
-                  colors={[GOLD, '#BF953F']}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 0, y: 1 }}
-                  style={styles.heroCta}
-                >
-                  <Ionicons name="construct-outline" size={18} color="#1A1A1A" />
-                  <Text style={styles.heroCtaText}>Build today's session</Text>
-                </LinearGradient>
-              </TouchableOpacity>
-            </>
-          )}
-        </View>
-
-        {/* WEEK STRIP — done ✓ (gold fill), today (gold ring), upcoming (muted), rest (dimmer) */}
-        <View style={styles.weekStrip}>
-          {agentToday.hasProgram && (programState?.current_week || programState?.phase_name) ? (
-            <Text style={styles.weekLabel}>
-              {programState?.current_week ? `Week ${programState.current_week}` : 'This week'}
-              {programState?.phase_name ? ` · ${programState.phase_name}` : ''}
-            </Text>
-          ) : null}
-          <View style={styles.weekRow}>
-            {agentToday.days.map((day) => (
-              <View key={day.ymd} style={[styles.weekDay, day.rest && !day.done && { opacity: 0.35 }]}>
-                <Text style={[styles.weekDayLetter, { color: day.isToday ? GOLD : colors.textSecondary }]}>
-                  {WEEKDAYS[day.date.getDay()][0]}
-                </Text>
-                <View
-                  style={[
-                    styles.weekDot,
-                    day.done
-                      ? { backgroundColor: GOLD, borderColor: GOLD }
-                      : day.isToday
-                        ? { borderColor: GOLD, borderWidth: 2, backgroundColor: 'transparent' }
-                        : {
-                            borderColor: isDarkMode ? 'rgba(255,255,255,0.15)' : colors.border,
-                            backgroundColor: 'transparent',
-                          },
-                  ]}
-                >
-                  {day.done ? (
-                    <Ionicons name="checkmark" size={14} color="#1A1A1A" />
-                  ) : (
-                    <Text style={[styles.weekDotText, { color: day.isToday ? GOLD : colors.textSecondary }]}>
-                      {day.date.getDate()}
+                recentGroups.map((group) => (
+                  <View key={group.label}>
+                    <Text style={[styles.recentGroupHeader, { color: colors.textSecondary }]}>
+                      {group.label}
                     </Text>
-                  )}
-                </View>
-              </View>
-            ))}
-          </View>
-        </View>
-
-        {/* QUICK-ASK CHIPS — one tap pre-seeds the Coach composer; nothing auto-sends. */}
-        <View style={styles.chipWrap}>
-          {QUICK_ASKS.map((qa) => (
-            <TouchableOpacity
-              key={qa.label}
-              onPress={() => askCoach(qa.seed)}
-              activeOpacity={0.75}
-              style={[
-                styles.chip,
-                {
-                  backgroundColor: isDarkMode ? 'rgba(212,175,55,0.08)' : 'rgba(212,175,55,0.1)',
-                  borderColor: 'rgba(212,175,55,0.35)',
-                },
-              ]}
-            >
-              <Text style={[styles.chipText, { color: colors.text }]}>{qa.label}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        {/* THIS WEEK'S INTENT — the coach's weekly outlook + the nearest goal.
-            Hidden entirely when neither exists. */}
-        {showIntentCard && (
-          <View style={[styles.intentCard, cardSurface]}>
-            <Text style={styles.sectionKicker}>This week's intent</Text>
-            {intentText ? (
-              <Text style={[styles.intentText, { color: colors.text }]}>{intentText}</Text>
-            ) : null}
-            {nearestGoal && goalWeeks != null ? (
-              <View
-                style={[
-                  styles.goalRow,
-                  intentText
-                    ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: hairline }
-                    : null,
-                ]}
-              >
-                <Text
-                  style={[styles.goalText, { color: colors.textSecondary }]}
-                  numberOfLines={1}
-                >
-                  {nearestGoal.goal_text}
-                </Text>
-                <Text style={[styles.goalWeeks, { color: goalWeeks <= 2 ? GOLD : colors.textSecondary }]}>
-                  {goalWeeks} weeks
-                </Text>
-              </View>
-            ) : null}
-          </View>
+                    {group.rows.map((card, i, rows) => renderRecentRow(card, i, rows))}
+                  </View>
+                ))
+              )}
+            </View>
+          </FadeSlideIn>
         )}
-
-        {/* RECENT SESSIONS — last 14 days of cards before today; tap to expand. */}
-        <View style={[styles.recentCard, cardSurface]}>
-          <Text style={styles.sectionKicker}>Recent sessions</Text>
-          {recentGroups.length === 0 ? (
-            <Text style={[styles.recentEmpty, { color: colors.textSecondary }]}>
-              Finished sessions will show up here.
-            </Text>
-          ) : (
-            recentGroups.map((group) => (
-              <View key={group.label}>
-                <Text style={[styles.recentGroupHeader, { color: colors.textSecondary }]}>
-                  {group.label}
-                </Text>
-                {group.rows.map((card, i, rows) => renderRecentRow(card, i, rows))}
-              </View>
-            ))
-          )}
-        </View>
       </ScrollView>
 
-      {/* COACH DOCK — pinned pill; conversation is where the plan CHANGES */}
-      <TouchableOpacity
-        style={[
-          styles.coachDock,
-          { backgroundColor: isDarkMode ? '#222222' : '#FFFFFF', borderColor: GOLD },
-        ]}
+      {/* COACH DOCK — pinned pill; conversation is where the plan CHANGES.
+          Card bg + hairline border; gold lives only in the icon/chevron. */}
+      <PressableScale
+        style={[styles.coachDock, cardSurface]}
         onPress={() => navigation.navigate('Coach')}
-        activeOpacity={0.85}
       >
         <View style={styles.coachDockIcon}>
           <Ionicons name="chatbubbles" size={18} color={GOLD} />
@@ -739,7 +856,7 @@ const TrainingScreen = ({ navigation }) => {
           </Text>
         </View>
         <Ionicons name="chevron-forward" size={18} color={GOLD} />
-      </TouchableOpacity>
+      </PressableScale>
     </View>
   );
 };
@@ -747,32 +864,52 @@ const TrainingScreen = ({ navigation }) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    paddingHorizontal: 20,
+    paddingHorizontal: screenPadding,
+  },
+  // ---- Skeleton ----
+  skelBar: {
+    height: 12,
+    borderRadius: radius.card / 2,
+    marginBottom: space.md,
+  },
+  skelBarTitle: {
+    height: 20,
+    width: '70%',
+  },
+  skelCta: {
+    height: 48,
+    borderRadius: radius.card,
+    marginTop: space.sm,
+  },
+  skelDot: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.pill,
   },
   // ---- Hero ----
   heroCard: {
-    borderRadius: 16,
+    borderRadius: radius.hero,
     borderWidth: 1,
-    padding: 18,
-    marginBottom: 16,
+    padding: space.lg,
+    marginBottom: space.lg,
   },
   heroKicker: {
-    fontSize: 12,
+    ...type.caption,
     fontWeight: '700',
     letterSpacing: 1.5,
     textTransform: 'uppercase',
     color: GOLD,
-    marginBottom: 8,
+    marginBottom: space.sm,
   },
   heroTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
-    marginBottom: 4,
+    gap: space.sm,
+    marginBottom: space.xs,
   },
   heroTitle: {
-    fontSize: 20,
+    fontSize: 20, // between type.heading (18) and type.title (24) — intentional
     fontWeight: '700',
   },
   heroTypeChip: {
@@ -780,29 +917,32 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 1,
     borderColor: GOLD,
-    borderRadius: 999,
-    paddingHorizontal: 8,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.sm,
     paddingVertical: 3,
   },
   heroTypeChipText: {
     color: GOLD,
-    fontSize: 10,
+    fontSize: 10, // micro chip type — below token scale
     fontWeight: '700',
     letterSpacing: 0.4,
     textTransform: 'uppercase',
   },
   heroMeta: {
-    fontSize: 13,
+    fontSize: 13, // small meta — between caption (12) and label (14)
     fontWeight: '600',
     marginTop: 2,
+    fontVariant: ['tabular-nums'],
   },
   heroPreview: {
-    fontSize: 13,
+    fontSize: 13, // small meta — between caption (12) and label (14)
     lineHeight: 19,
-    marginTop: 4,
+    marginTop: space.xs,
   },
   heroSub: {
-    fontSize: 14,
+    ...type.label,
+    fontWeight: '400',
+    letterSpacing: 0,
     lineHeight: 20,
     marginTop: 2,
   },
@@ -810,10 +950,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    borderRadius: 12,
-    paddingVertical: 14,
-    marginTop: 14,
+    gap: space.sm,
+    borderRadius: radius.card,
+    paddingVertical: space.lg,
+    marginTop: space.lg,
     shadowColor: GOLD,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.3,
@@ -822,31 +962,32 @@ const styles = StyleSheet.create({
   },
   heroCtaText: {
     color: '#1A1A1A',
-    fontSize: 15,
+    fontSize: 15, // CTA type — between label (14) and body (16)
     fontWeight: '700',
     letterSpacing: 0.5,
   },
   heroDoneRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 14,
+    marginTop: space.lg,
   },
   heroDoneText: {
-    color: GOLD,
-    fontSize: 14,
+    ...type.label,
     fontWeight: '700',
+    letterSpacing: 0,
+    color: GOLD,
   },
   // ---- Week strip ----
   weekStrip: {
-    marginBottom: 16,
+    marginBottom: space.lg,
   },
   weekLabel: {
-    fontSize: 12,
+    ...type.caption,
     fontWeight: '700',
     letterSpacing: 1.2,
     textTransform: 'uppercase',
     color: GOLD,
-    marginBottom: 10,
+    marginBottom: space.md,
   },
   weekRow: {
     flexDirection: 'row',
@@ -857,120 +998,125 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   weekDayLetter: {
-    fontSize: 11,
+    fontSize: 11, // micro strip type — below token scale
     fontWeight: '600',
     marginBottom: 6,
   },
   weekDot: {
     width: 32,
     height: 32,
-    borderRadius: 16,
+    borderRadius: radius.pill,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   weekDotText: {
-    fontSize: 12,
+    ...type.caption,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   // ---- Quick-ask chips ----
   chipWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 16,
+    gap: space.sm,
+    marginBottom: space.lg,
   },
   chip: {
-    borderRadius: 999,
+    borderRadius: radius.pill,
     borderWidth: 1,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
   },
   chipText: {
-    fontSize: 13,
+    fontSize: 13, // small chip type — between caption (12) and label (14)
     fontWeight: '600',
   },
   // ---- Section shells ----
   sectionKicker: {
-    fontSize: 12,
+    ...type.caption,
     fontWeight: '700',
     letterSpacing: 1.5,
     textTransform: 'uppercase',
     color: GOLD,
-    marginBottom: 8,
+    marginBottom: space.sm,
   },
   // ---- This week's intent ----
   intentCard: {
-    borderRadius: 16,
+    borderRadius: radius.card,
     borderWidth: 1,
-    padding: 16,
-    marginBottom: 16,
+    padding: space.lg,
+    marginBottom: space.lg,
   },
   intentText: {
-    fontSize: 14,
+    ...type.label,
+    fontWeight: '400',
+    letterSpacing: 0,
     lineHeight: 21,
   },
   goalRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    marginTop: 10,
-    paddingTop: 10,
+    gap: space.md,
+    marginTop: space.md,
+    paddingTop: space.md,
   },
   goalText: {
     flex: 1,
-    fontSize: 13,
+    fontSize: 13, // small meta — between caption (12) and label (14)
   },
   goalWeeks: {
-    fontSize: 13,
+    fontSize: 13, // small meta — between caption (12) and label (14)
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   // ---- Recent sessions ----
   recentCard: {
-    borderRadius: 16,
+    borderRadius: radius.card,
     borderWidth: 1,
-    padding: 16,
-    marginBottom: 16,
+    padding: space.lg,
+    marginBottom: space.lg,
   },
   recentGroupHeader: {
-    fontSize: 11,
+    fontSize: 11, // micro group header — below token scale
     fontWeight: '600',
     letterSpacing: 0.8,
     textTransform: 'uppercase',
     opacity: 0.7,
-    marginTop: 10,
+    marginTop: space.md,
     marginBottom: 2,
   },
   recentRow: {
-    paddingVertical: 10,
+    paddingVertical: space.md,
   },
   recentRowTop: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: space.sm,
   },
   recentDate: {
-    fontSize: 12,
+    ...type.caption,
     fontWeight: '600',
     width: 74,
+    fontVariant: ['tabular-nums'],
   },
   recentTitle: {
     flex: 1,
-    fontSize: 14,
-    fontWeight: '600',
+    ...type.label,
+    letterSpacing: 0,
   },
   recentTypeChip: {
     flexDirection: 'row',
     alignItems: 'center',
     borderWidth: 1,
     borderColor: 'rgba(212,175,55,0.5)',
-    borderRadius: 999,
-    paddingHorizontal: 6,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.sm,
     paddingVertical: 2,
   },
   recentTypeChipText: {
     color: GOLD,
-    fontSize: 9,
+    fontSize: 9, // micro chip type — below token scale
     fontWeight: '700',
     letterSpacing: 0.4,
     textTransform: 'uppercase',
@@ -978,58 +1124,59 @@ const styles = StyleSheet.create({
   statusPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 999,
-    paddingHorizontal: 8,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.sm,
     paddingVertical: 3,
   },
   statusPillText: {
-    fontSize: 10,
+    fontSize: 10, // micro pill type — below token scale
     fontWeight: '700',
     letterSpacing: 0.4,
     textTransform: 'uppercase',
   },
   recentExercises: {
-    marginTop: 8,
-    marginLeft: 82,
+    marginTop: space.sm,
+    marginLeft: 82, // recentDate width (74) + row gap (8) — alignment constant
   },
   recentExerciseRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: space.sm,
     paddingVertical: 3,
   },
   recentExerciseName: {
     flex: 1,
-    fontSize: 13,
+    fontSize: 13, // small meta — between caption (12) and label (14)
   },
   recentExerciseLogged: {
-    fontSize: 12,
+    ...type.caption,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   recentEmptyDetail: {
-    marginTop: 8,
-    marginLeft: 82,
-    fontSize: 12,
+    marginTop: space.sm,
+    marginLeft: 82, // aligns with expanded exercise list
+    ...type.caption,
     fontStyle: 'italic',
   },
   recentEmpty: {
-    fontSize: 13,
+    fontSize: 13, // small meta — between caption (12) and label (14)
     lineHeight: 19,
   },
   // ---- Coach dock ----
   coachDock: {
     position: 'absolute',
-    left: 20,
-    right: 20,
-    bottom: 14,
+    left: screenPadding,
+    right: screenPadding,
+    bottom: space.lg,
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 999,
+    borderRadius: radius.pill,
     borderWidth: 1,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    gap: 10,
+    paddingVertical: space.md,
+    paddingHorizontal: space.lg,
+    gap: space.md,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.25,
@@ -1039,17 +1186,17 @@ const styles = StyleSheet.create({
   coachDockIcon: {
     width: 34,
     height: 34,
-    borderRadius: 17,
-    backgroundColor: 'rgba(212, 175, 55, 0.12)',
+    borderRadius: radius.pill,
     alignItems: 'center',
     justifyContent: 'center',
   },
   coachDockTitle: {
-    fontSize: 14,
+    ...type.label,
     fontWeight: '700',
+    letterSpacing: 0,
   },
   coachDockSub: {
-    fontSize: 11,
+    fontSize: 11, // micro dock subtitle — below token scale
     marginTop: 1,
   },
 });
