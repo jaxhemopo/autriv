@@ -13,7 +13,9 @@ export const useTheme = () => {
 };
 
 export const ThemeProvider = ({ children }) => {
-  const [isDarkMode, setIsDarkMode] = useState(false);
+  // Dark is the app's default (2026-07-06). A saved 'light' preference is
+  // still honored in loadThemePreference; no saved value = stay dark.
+  const [isDarkMode, setIsDarkMode] = useState(true);
   const [isAIAnalysisInProgress, setIsAIAnalysisInProgress] = useState(false);
   const [appState, setAppState] = useState(AppState.currentState);
   const [pendingMealId, setPendingMealId] = useState(null);
