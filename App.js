@@ -22,6 +22,8 @@ import ProgramSelectionScreen from './screens/ProgramSelectionScreen';
 import RefinedMealAnalysisScreen from './screens/RefinedMealAnalysisScreen';
 import MealHistoryScreen from './screens/MealHistoryScreen';
 import OnboardingScreen from './screens/OnboardingScreen';
+import PlanBuildingScreen from './screens/PlanBuildingScreen';
+import PlanRevealScreen from './screens/PlanRevealScreen';
 import NutritionGoalsScreen from './screens/NutritionGoalsScreen';
 import UnifiedBarcodeScannerScreen from './screens/UnifiedBarcodeScannerScreen';
 import BarcodeInputScreen from './screens/BarcodeInputScreen';
@@ -308,6 +310,16 @@ function AppContent() {
               initialRouteName={!session ? "Onboarding" : (!waiverAccepted ? "LiabilityWaiver" : "MainTabs")}
             >
               <RootStack.Screen name="Onboarding" component={OnboardingScreen} />
+              <RootStack.Screen
+                name="PlanBuilding"
+                component={PlanBuildingScreen}
+                options={{ headerShown: false, gestureEnabled: false }}
+              />
+              <RootStack.Screen
+                name="PlanReveal"
+                component={PlanRevealScreen}
+                options={{ headerShown: false, gestureEnabled: false }}
+              />
               <RootStack.Screen name="LiabilityWaiver">
                 {props => <LiabilityWaiverScreen {...props} onAccept={() => {
                   setWaiverAccepted(true);

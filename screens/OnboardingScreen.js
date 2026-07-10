@@ -392,9 +392,10 @@ export default function OnboardingScreen({ navigation }) {
       }
 
       // ── 3) Advance to step 7 (conversational intake, T14) ──
-      // The completion sequence (legacy flag + paywall + waiver) moved to
-      // finishOnboarding so it runs after the intake step — whether the
-      // user typed something or hit Skip.
+      // The completion sequence (legacy flag + paywall + waiver) now runs
+      // from PlanRevealScreen's "Let's go" handler, after the intake step
+      // hands off to PlanBuilding — whether the user typed something or
+      // hit Skip.
       setLoading(false);
       setStep(step + 1);
     } catch (e) {
@@ -403,33 +404,11 @@ export default function OnboardingScreen({ navigation }) {
     }
   };
 
-  // ── Completion sequence (was the tail of handleTrainingProfileContinue) ──
-  // Marks the legacy onboarding_complete flag, refreshes user data, shows the
-  // paywall, and routes to the liability waiver. Called from the intake step.
-  const finishOnboarding = async (finishUserId) => {
-    const { error: updateError } = await supabase
-      .from('users')
-      .update({ onboarding_complete: true })
-      .eq('user_id', finishUserId);
-
-    if (updateError) {
-      console.error('[onboarding] users.onboarding_complete update error:', updateError);
-      Alert.alert('Error', 'Failed to complete onboarding.');
-      setLoading(false);
-      return;
-    }
-
-    // Force refresh of user data so MainTabs has correct info immediately
-    await refreshData();
-
-    // Trigger Paywall (will show if they don't have entitlement yet)
-    // This allows them to start their free trial
-    // Set to non-closable to ensure they have to make a choice
-    await showPaywall(false);
-
-    // Navigate to Liability Waiver to ensure legal check
-    navigation.replace('LiabilityWaiver');
-  };
+  // ── Completion sequence moved (B-003 T15) ──
+  // The former finishOnboarding body (users.onboarding_complete update →
+  // refreshData → showPaywall(false) → replace('LiabilityWaiver')) now lives
+  // in screens/PlanRevealScreen.js ("Let's go" handler). Onboarding hands off
+  // to the PlanBuilding → PlanReveal pair instead of completing directly.
 
   // B-003 step 7 — conversational intake (T14). `send=true` fires the
   // onboarding-intake edge function with whatever the user typed; `send=false`
@@ -487,7 +466,17 @@ export default function OnboardingScreen({ navigation }) {
           .catch((e) => stashIntakeFallback(e));
       }
 
-      await finishOnboarding(intakeUserId);
+      // Hand off to the plan-building interstitial: it awaits the blocking
+      // onboarding-plan edge function, then reveals the plan. The completion
+      // sequence (onboarding_complete flag → paywall → waiver) runs from
+      // PlanRevealScreen's "Let's go" handler. replace() so there's no
+      // back-swipe into a half-finished onboarding.
+      navigation.replace('PlanBuilding', {
+        eventText: eventText.trim(),
+        weaknessText: weaknessText.trim(),
+        freeText: text,
+        userId: intakeUserId,
+      });
     } catch (e) {
       setLoading(false);
       Alert.alert('Error', e?.message || 'Failed to complete onboarding.');
