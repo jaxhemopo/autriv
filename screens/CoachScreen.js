@@ -2,7 +2,9 @@
 //
 // The in-app agentic coach chat (client for the coach-chat edge function).
 // Mirrors the working reference client in coach-web-tester/components/ChatCoach.tsx
-// + coach-web-tester/lib/coach.ts, translated to React Native.
+// + coach-web-tester/lib/coach.ts, translated to React Native — including the
+// segmented card switcher, the sliding card dock, structured prescription
+// rendering, and per-exercise weight × reps logging.
 //
 // Design principle (docs/coach-memory-map-design.md): conversation is disposable,
 // cards persist. The chat history lives ONLY in component state; the workout
@@ -26,12 +28,15 @@ import {
   Linking,
   ActivityIndicator,
   Animated,
+  Dimensions,
 } from 'react-native';
+import Reanimated, { useSharedValue, useAnimatedStyle, withTiming } from 'react-native-reanimated';
+import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { supabase } from '../supabaseClient';
-import { useTheme } from '../context/ThemeContext';
 import { useUser } from '../context/UserContext';
+import { motion } from '../theme/tokens';
 
 const EMPTY_STATE_LINE = 'Tell me how you\'re feeling today, or ask for a session.';
 
@@ -41,13 +46,47 @@ const EMPTY_STATE_LINE = 'Tell me how you\'re feeling today, or ask for a sessio
 const WEEKLY_REVIEW_PROMPT =
   "Let's do the weekly review — how did last week actually go, and what's the plan for this week?";
 
-// Card-type chip labels/icons (mirrors ChatCoach.tsx ICONS map, Ionicons instead of emoji).
-const TYPE_ICONS = {
-  strength: 'barbell-outline',
-  mobility: 'body-outline',
-  'rehab-prehab': 'bandage-outline',
-  conditioning: 'walk-outline',
+// ---- Palette (mirrors coach-web-tester/app/globals.css :root) ---------------
+// The coach surface is intentionally dark regardless of app theme.
+const P = {
+  bg: '#151517',
+  card: '#1c1c1e',
+  text: '#ECECEC',
+  muted: '#9a9aa0',
+  gold: '#d4af37',
+  goldInk: '#161309', // near-black text on gold surfaces
+  border: 'rgba(255,255,255,0.09)',
+  input: '#202022',
+  ok: '#58b15f',
 };
+
+const MONO = Platform.select({ ios: 'Menlo', android: 'monospace' });
+
+// Dock sizing/motion — mirrors .card.pinned { max-height: 56vh } and the
+// 0.28s cardDock transition (== motion.screenMs).
+const DOCK_MAX_HEIGHT = Math.round(Dimensions.get('window').height * 0.56);
+const DOCK_SLIDE = Dimensions.get('window').width;
+const DOCK_MS = motion.screenMs; // ~280ms
+
+// Card-type labels for the segmented switcher + header pill (mirrors ChatCoach.tsx).
+const LABELS = {
+  strength: 'Strength',
+  mobility: 'Mobility',
+  'rehab-prehab': 'Rehab / Prehab',
+  conditioning: 'Conditioning',
+};
+const labelFor = (t) =>
+  t ? LABELS[t] || t.charAt(0).toUpperCase() + t.slice(1) : 'Session';
+
+// Only load-based sessions get weight × reps logging (mobility/rehab don't).
+const LOGGABLE_TYPES = ['strength', 'conditioning'];
+
+// Prescription lines are "Label: value" (Setup / Volume / Execution / Rest).
+const PRESC_LINE_RE = /^\s*([A-Za-z][A-Za-z /-]*?):\s*(.*)$/;
+
+// Haptics — polish, never critical path.
+const hapticLight = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+const hapticMedium = () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 
 // Local (not UTC) YYYY-MM-DD — the coach-chat contract's `date` field.
 function localToday() {
@@ -63,6 +102,240 @@ function normalizeExerciseName(s) {
   return String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
+// ---- Prescription block ------------------------------------------------------
+// Split on newlines; labelled lines ("Setup: …") render label semibold + value
+// in quiet mono; the Volume line — the number the athlete acts on — gets a
+// restrained gold chip so it stands out of the block. Unmatched lines render
+// as plain muted mono. Mirrors ExerciseRow's presc rendering in ChatCoach.tsx.
+function PrescriptionBlock({ text }) {
+  const lines = String(text).split('\n');
+  return (
+    <View style={styles.presc}>
+      {lines.map((line, i) => {
+        const m = line.match(PRESC_LINE_RE);
+        if (!m) {
+          if (!line.trim()) return null;
+          return (
+            <Text key={i} style={styles.prescLine}>
+              {line}
+            </Text>
+          );
+        }
+        const label = m[1].trim();
+        const value = m[2];
+        if (/^volume$/i.test(label)) {
+          return (
+            <View key={i} style={styles.volChip}>
+              <Text style={styles.volChipText}>
+                <Text style={styles.volChipLabel}>{label}:</Text> {value}
+              </Text>
+            </View>
+          );
+        }
+        return (
+          <Text key={i} style={styles.prescLine}>
+            <Text style={styles.prescLabel}>{label}:</Text> {value}
+          </Text>
+        );
+      })}
+    </View>
+  );
+}
+
+// ---- Exercise row -------------------------------------------------------------
+// Numbered, hairline-separated. Name on its own line with a Demo chip when a
+// video exists (long-press the row keeps the "Wrong video?" flag). Prescription
+// renders structured below; strength/conditioning cards get a weight × reps
+// log row that persists into the card's exercises jsonb.
+function ExerciseRow({ ex, index, showLog, onLog, onFlagDemo }) {
+  const name = typeof ex?.name === 'string' ? ex.name : 'Exercise';
+  const hasVideo = typeof ex?.video_link === 'string' && ex.video_link.length > 0;
+  const prescription = typeof ex?.prescription === 'string' ? ex.prescription : null;
+
+  // Shape-tolerant prefill: the agent writes {top_weight, reps}; older rows
+  // (and the web tester) may have {weight, reps}.
+  const logged = ex?.logged && typeof ex.logged === 'object' ? ex.logged : {};
+  const initWeight = logged.top_weight ?? logged.weight ?? '';
+  const initReps = logged.reps ?? '';
+
+  const [weight, setWeight] = useState(initWeight === '' || initWeight == null ? '' : String(initWeight));
+  const [reps, setReps] = useState(initReps === '' || initReps == null ? '' : String(initReps));
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const savedTimer = useRef(null);
+
+  useEffect(
+    () => () => {
+      if (savedTimer.current) clearTimeout(savedTimer.current);
+    },
+    [],
+  );
+
+  const save = async () => {
+    if (saving) return;
+    hapticLight();
+    setSaving(true);
+    try {
+      await onLog(weight, reps);
+      setSaved(true);
+      if (savedTimer.current) clearTimeout(savedTimer.current);
+      savedTimer.current = setTimeout(() => setSaved(false), 1500);
+    } catch (err) {
+      console.warn('[CoachScreen] log exercise failed:', err?.message || err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openVideo = () => {
+    hapticLight();
+    Linking.openURL(ex.video_link).catch(() => {});
+  };
+
+  return (
+    <View style={[styles.exerciseRow, index === 0 && { borderTopWidth: 0 }]}>
+      <TouchableOpacity
+        activeOpacity={0.7}
+        onLongPress={hasVideo ? () => onFlagDemo(name) : undefined}
+        delayLongPress={550}
+        style={styles.exerciseNameRow}
+      >
+        <Text style={styles.exNum}>{index + 1}.</Text>
+        <Text style={styles.exerciseName}>{name}</Text>
+        {hasVideo && (
+          <TouchableOpacity
+            onPress={openVideo}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            style={styles.demoChip}
+          >
+            <Text style={styles.demoChipGlyph}>▶</Text>
+            <Text style={styles.demoChipText}>Demo</Text>
+          </TouchableOpacity>
+        )}
+      </TouchableOpacity>
+      {prescription ? <PrescriptionBlock text={prescription} /> : null}
+      {showLog && (
+        <View style={styles.logRow}>
+          <TextInput
+            style={styles.logIn}
+            value={weight}
+            onChangeText={setWeight}
+            placeholder="weight"
+            placeholderTextColor={P.muted}
+            keyboardType="decimal-pad"
+          />
+          <Text style={styles.logX}>×</Text>
+          <TextInput
+            style={styles.logIn}
+            value={reps}
+            onChangeText={setReps}
+            placeholder="reps"
+            placeholderTextColor={P.muted}
+            keyboardType="number-pad"
+          />
+          <TouchableOpacity style={styles.logSave} onPress={save} disabled={saving}>
+            {saving ? (
+              <ActivityIndicator size="small" color={P.gold} />
+            ) : (
+              <Text style={styles.logSaveText}>{saved ? '✓' : 'Log'}</Text>
+            )}
+          </TouchableOpacity>
+        </View>
+      )}
+    </View>
+  );
+}
+
+// ---- Card view (docked) --------------------------------------------------------
+// Header: title + "Hide ›". Pills: type + planned/done status. Coach note in
+// quotes. Exercise list. Footer: solid-gold Finish (→ "Completed ✓" when done)
+// + quiet Skip. Mirrors CardView in ChatCoach.tsx.
+function CardView({ card, updating, onHide, onLog, onFinish, onFlagDemo }) {
+  const type = typeof card.workout_type === 'string' ? card.workout_type : null;
+  const exercises = Array.isArray(card.exercises) ? card.exercises : [];
+  const loggable = LOGGABLE_TYPES.includes((type || '').toLowerCase());
+  const isDone = /done|complete/i.test(card.status || '');
+
+  return (
+    <View style={styles.card}>
+      <View style={styles.cardHeader}>
+        <Text style={styles.cardTitle} numberOfLines={2}>
+          {card.title || 'Session'}
+        </Text>
+        <TouchableOpacity
+          style={styles.hideBtn}
+          onPress={onHide}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityLabel="Hide card"
+        >
+          <Text style={styles.hideBtnText}>Hide ›</Text>
+        </TouchableOpacity>
+      </View>
+
+      {(type || card.status) ? (
+        <View style={styles.pillRow}>
+          {type ? (
+            <View style={[styles.pill, styles.pillType]}>
+              <Text style={styles.pillTypeText}>{labelFor(type)}</Text>
+            </View>
+          ) : null}
+          {card.status ? (
+            <View style={[styles.pill, isDone ? styles.pillDone : styles.pillPlanned]}>
+              <Text style={isDone ? styles.pillDoneText : styles.pillPlannedText}>
+                {card.status}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {card.coach_note ? <Text style={styles.coachNote}>“{card.coach_note}”</Text> : null}
+
+      <View style={styles.exList}>
+        {exercises.map((ex, i) =>
+          ex && typeof ex === 'object' ? (
+            <ExerciseRow
+              key={`${typeof ex.name === 'string' ? ex.name : 'ex'}-${i}`}
+              ex={ex}
+              index={i}
+              showLog={loggable}
+              onLog={(w, r) => onLog(card, i, w, r)}
+              onFlagDemo={onFlagDemo}
+            />
+          ) : null,
+        )}
+      </View>
+
+      {/* Close-out footer: the one solid-gold action on the card, plus a quiet skip. */}
+      <View style={styles.cardFooter}>
+        <TouchableOpacity
+          style={[styles.finishBtn, (isDone || updating) && { opacity: 0.5 }]}
+          disabled={isDone || updating}
+          onPress={() => {
+            hapticMedium();
+            onFinish(card, 'done');
+          }}
+        >
+          {updating ? (
+            <ActivityIndicator size="small" color={P.goldInk} />
+          ) : (
+            <Text style={styles.finishBtnText}>{isDone ? 'Completed ✓' : 'Finish workout'}</Text>
+          )}
+        </TouchableOpacity>
+        {!isDone && (
+          <TouchableOpacity
+            style={styles.skipBtn}
+            disabled={updating}
+            onPress={() => onFinish(card, 'skipped')}
+          >
+            <Text style={styles.skipBtnText}>Skip</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    </View>
+  );
+}
+
 // ---- Morning Pre-Flight -----------------------------------------------------
 // Soft, once-a-day readiness check-in above the message list. Never a popup,
 // never a nag: it renders only when today has no readiness_check row (the
@@ -73,7 +346,7 @@ let preflightSkippedOn = null; // module-level same-session skip flag (no storag
 
 const PF_SCALE = [1, 2, 3, 4, 5];
 
-function MorningPreFlight({ colors, isDarkMode }) {
+function MorningPreFlight() {
   const [phase, setPhase] = useState('loading'); // loading | form | confirm | hidden
   const [soreness, setSoreness] = useState(null);
   const [stiffness, setStiffness] = useState(null);
@@ -156,26 +429,19 @@ function MorningPreFlight({ colors, isDarkMode }) {
 
   if (phase === 'hidden' || phase === 'loading') return null;
 
-  const cardColors = {
-    backgroundColor: isDarkMode ? '#222222' : '#FFFFFF',
-    borderColor: isDarkMode ? 'rgba(255,255,255,0.1)' : colors.border,
-  };
-
   if (phase === 'confirm') {
     return (
-      <Animated.View style={[styles.pfCard, styles.pfConfirm, cardColors, { opacity: fade }]}>
-        <Ionicons name="checkmark-circle" size={16} color="#D4AF37" style={{ marginRight: 6 }} />
-        <Text style={[styles.pfConfirmText, { color: colors.textSecondary }]}>
-          Logged — the coach will factor it in
-        </Text>
+      <Animated.View style={[styles.pfCard, styles.pfConfirm, { opacity: fade }]}>
+        <Ionicons name="checkmark-circle" size={16} color={P.gold} style={{ marginRight: 6 }} />
+        <Text style={styles.pfConfirmText}>Logged — the coach will factor it in</Text>
       </Animated.View>
     );
   }
 
   const renderScale = (label, low, high, value, set) => (
     <View style={styles.pfRow} key={label}>
-      <Text style={[styles.pfLabel, { color: colors.textSecondary }]}>{label}</Text>
-      <Text style={[styles.pfEnd, { color: colors.textSecondary, textAlign: 'right' }]}>{low}</Text>
+      <Text style={styles.pfLabel}>{label}</Text>
+      <Text style={[styles.pfEnd, { textAlign: 'right' }]}>{low}</Text>
       <View style={styles.pfPips}>
         {PF_SCALE.map((n) => {
           const sel = value === n;
@@ -187,45 +453,33 @@ function MorningPreFlight({ colors, isDarkMode }) {
               style={[
                 styles.pfPip,
                 sel
-                  ? { backgroundColor: '#D4AF37', borderColor: '#D4AF37' }
-                  : {
-                      backgroundColor: isDarkMode ? '#2A2A2A' : '#F5F5F5',
-                      borderColor: isDarkMode ? 'rgba(255,255,255,0.12)' : colors.border,
-                    },
+                  ? { backgroundColor: P.gold, borderColor: P.gold }
+                  : { backgroundColor: P.input, borderColor: 'rgba(255,255,255,0.12)' },
               ]}
             >
-              <Text style={[styles.pfPipText, { color: sel ? '#1A1A1A' : colors.textSecondary }]}>
-                {n}
-              </Text>
+              <Text style={[styles.pfPipText, { color: sel ? P.goldInk : P.muted }]}>{n}</Text>
             </TouchableOpacity>
           );
         })}
       </View>
-      <Text style={[styles.pfEnd, { color: colors.textSecondary }]}>{high}</Text>
+      <Text style={styles.pfEnd}>{high}</Text>
     </View>
   );
 
   const ready = soreness != null && stiffness != null && energy != null;
 
   return (
-    <View style={[styles.pfCard, cardColors]}>
-      <Text style={[styles.pfTitle, { color: colors.text }]}>How are we feeling today?</Text>
+    <View style={styles.pfCard}>
+      <Text style={styles.pfTitle}>How are we feeling today?</Text>
       {renderScale('Soreness', 'none', 'rough', soreness, setSoreness)}
       {renderScale('Stiffness', 'none', 'rough', stiffness, setStiffness)}
       {renderScale('Energy', 'rough', 'great', energy, setEnergy)}
       <TextInput
-        style={[
-          styles.pfNote,
-          {
-            color: colors.text,
-            backgroundColor: isDarkMode ? '#2A2A2A' : '#F5F5F5',
-            borderColor: isDarkMode ? 'rgba(255,255,255,0.12)' : colors.border,
-          },
-        ]}
+        style={styles.pfNote}
         value={note}
         onChangeText={setNote}
         placeholder="Anything the coach should know? (optional)"
-        placeholderTextColor={isDarkMode ? '#666666' : '#999999'}
+        placeholderTextColor="#666666"
         maxLength={200}
       />
       <View style={styles.pfActions}>
@@ -235,13 +489,13 @@ function MorningPreFlight({ colors, isDarkMode }) {
           style={[styles.pfLogButton, (!ready || saving) && { opacity: 0.4 }]}
         >
           {saving ? (
-            <ActivityIndicator size="small" color="#1A1A1A" />
+            <ActivityIndicator size="small" color={P.goldInk} />
           ) : (
             <Text style={styles.pfLogText}>Log it</Text>
           )}
         </TouchableOpacity>
         <TouchableOpacity onPress={skip} style={styles.pfSkipButton} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-          <Text style={[styles.pfSkipText, { color: colors.textSecondary }]}>Skip</Text>
+          <Text style={styles.pfSkipText}>Skip</Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -249,7 +503,6 @@ function MorningPreFlight({ colors, isDarkMode }) {
 }
 
 export default function CoachScreen({ navigation, route }) {
-  const { colors, isDarkMode } = useTheme();
   const { isPremium, showPaywall } = useUser();
 
   // Conversation is disposable — component state only, never persisted.
@@ -257,10 +510,21 @@ export default function CoachScreen({ navigation, route }) {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // Cards persist — DB-backed, refreshed after every turn.
+  // Cards persist — DB-backed, refreshed after every turn. One card at a time
+  // sits in the dock (openId); exitId keeps the outgoing card mounted while
+  // the collapse animation runs.
   const [cards, setCards] = useState([]);
-  const [cardsOpen, setCardsOpen] = useState(true);
+  const [openId, setOpenId] = useState(null);
+  const [exitId, setExitId] = useState(null);
   const [updatingCardId, setUpdatingCardId] = useState(null);
+  const exitTimer = useRef(null);
+
+  // Dock slide/fade — mirrors .cardDock's 0.28s translateX + opacity collapse.
+  const dockProg = useSharedValue(0);
+  const dockStyle = useAnimatedStyle(() => ({
+    opacity: dockProg.value,
+    transform: [{ translateX: (1 - dockProg.value) * DOCK_SLIDE }],
+  }));
 
   // T15 capped-state banner. Dismissible; re-shown on every capped response.
   const [capped, setCapped] = useState(false);
@@ -277,6 +541,40 @@ export default function CoachScreen({ navigation, route }) {
   const showReviewChip = isSunday && !reviewDone && !reviewDismissed && !capped;
 
   const feedRef = useRef(null);
+
+  useEffect(
+    () => () => {
+      if (exitTimer.current) clearTimeout(exitTimer.current);
+    },
+    [],
+  );
+
+  // ── Dock open/hide ──
+  const openCardById = useCallback(
+    (id) => {
+      if (!id) return;
+      if (exitTimer.current) {
+        clearTimeout(exitTimer.current);
+        exitTimer.current = null;
+      }
+      setExitId(null);
+      setOpenId(id);
+      dockProg.value = withTiming(1, { duration: DOCK_MS });
+    },
+    [dockProg],
+  );
+
+  const hideDock = useCallback(() => {
+    setOpenId((cur) => {
+      if (cur) {
+        setExitId(cur);
+        if (exitTimer.current) clearTimeout(exitTimer.current);
+        exitTimer.current = setTimeout(() => setExitId(null), DOCK_MS + 40);
+      }
+      return null;
+    });
+    dockProg.value = withTiming(0, { duration: DOCK_MS });
+  }, [dockProg]);
 
   // ── Cards: fetch today's from agent_workout_cards (RLS scopes to user) ──
   const fetchCards = useCallback(async () => {
@@ -359,8 +657,11 @@ export default function CoachScreen({ navigation, route }) {
 
       // Freshest cards: prefer the response payload, fall back to a refetch.
       if (Array.isArray(data?.cards) && data.cards.length > 0) {
-        setCards(data.cards.filter((c) => c && c.status !== 'skipped'));
-        setCardsOpen(true);
+        const fresh = data.cards.filter((c) => c && c.status !== 'skipped');
+        setCards(fresh);
+        // Pop open the newest card so the change is visible.
+        const newest = fresh[fresh.length - 1];
+        if (newest?.id) openCardById(newest.id);
       } else {
         await fetchCards();
       }
@@ -375,10 +676,20 @@ export default function CoachScreen({ navigation, route }) {
     }
   };
 
-  // ── Card status: Mark done / Skipped (direct table write, RLS-scoped) ──
+  // ── Card status: Finish / Skip (direct table write, RLS-scoped) ──
+  // Optimistic: 'done' flips the status pill in place (card stays docked);
+  // 'skipped' collapses the dock and drops the card, matching the fetch
+  // filter. On failure, revert quietly — no alert spam.
   const setCardStatus = async (card, status) => {
     if (!card?.id || updatingCardId) return;
     setUpdatingCardId(card.id);
+    const prevCards = cards;
+    if (status === 'skipped') {
+      setCards((cs) => cs.filter((c) => c.id !== card.id));
+      hideDock();
+    } else {
+      setCards((cs) => cs.map((c) => (c.id === card.id ? { ...c, status } : c)));
+    }
     try {
       const { error } = await supabase
         .from('agent_workout_cards')
@@ -386,13 +697,34 @@ export default function CoachScreen({ navigation, route }) {
         .eq('id', card.id);
       if (error) {
         console.warn('[CoachScreen] card status update error:', error.message);
+        setCards(prevCards);
       }
-      await fetchCards();
     } catch (err) {
       console.warn('[CoachScreen] card status update threw:', err?.message || err);
+      setCards(prevCards);
     } finally {
       setUpdatingCardId(null);
     }
+  };
+
+  // ── Per-exercise logging (mirrors coach-web-tester/lib/coach.ts logExercise) ──
+  // Map the card's exercises jsonb with the logged set at that index, write it
+  // back, and update local state optimistically so the ✓ is instant.
+  const logExercise = async (card, index, weightStr, repsStr) => {
+    if (!card?.id) return;
+    const num = (s) => {
+      const n = Number(String(s ?? '').trim());
+      return Number.isFinite(n) ? n : null;
+    };
+    const exercises = (Array.isArray(card.exercises) ? card.exercises : []).map((e, i) =>
+      i === index ? { ...e, logged: { top_weight: num(weightStr), reps: num(repsStr) } } : e,
+    );
+    setCards((cs) => cs.map((c) => (c.id === card.id ? { ...c, exercises } : c)));
+    const { error } = await supabase
+      .from('agent_workout_cards')
+      .update({ exercises, updated_at: new Date().toISOString() })
+      .eq('id', card.id);
+    if (error) throw error;
   };
 
   // ── Demo flag: long-press → "Wrong video?" → flag_exercise_demo RPC ──
@@ -426,136 +758,38 @@ export default function CoachScreen({ navigation, route }) {
     );
   };
 
-  const openVideo = (url) => {
-    if (typeof url !== 'string' || url.length === 0) return;
-    Linking.openURL(url).catch(() => {});
+  // ── Segmented switcher: group today's cards by type ──
+  // One segment per workout_type, count badge when a type has >1 card. Tap
+  // opens the first card of that type; tapping again cycles within the type.
+  const cardGroups = [];
+  for (const c of cards) {
+    const type = c?.workout_type || 'session';
+    const existing = cardGroups.find((g) => g.type === type);
+    if (existing) existing.group.push(c);
+    else cardGroups.push({ type, group: [c] });
+  }
+
+  const onSegPress = (group) => {
+    hapticLight();
+    const idx = group.findIndex((c) => c.id === openId);
+    const next = group[(idx + 1) % group.length] || group[0];
+    if (next?.id) openCardById(next.id);
   };
+
+  const openCard = cards.find((c) => c.id === openId) || null;
+  // Keep the outgoing card rendered while the collapse animation plays.
+  const dockCard = openCard || cards.find((c) => c.id === exitId) || null;
 
   // ── Renderers ──
-
-  const renderExerciseRow = (ex, i) => {
-    if (!ex || typeof ex !== 'object') return null;
-    const name = typeof ex.name === 'string' ? ex.name : 'Exercise';
-    const hasVideo = typeof ex.video_link === 'string' && ex.video_link.length > 0;
-    const prescription = typeof ex.prescription === 'string' ? ex.prescription : null;
-    const logged = ex.logged && typeof ex.logged === 'object' ? ex.logged : null;
-    return (
-      <TouchableOpacity
-        key={`${name}-${i}`}
-        activeOpacity={0.7}
-        onLongPress={hasVideo ? () => confirmFlagDemo(name) : undefined}
-        delayLongPress={550}
-        style={[styles.exerciseRow, { borderTopColor: isDarkMode ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)' }]}
-      >
-        <View style={styles.exerciseNameRow}>
-          <Text style={[styles.exerciseName, { color: colors.text }]}>{name}</Text>
-          {hasVideo && (
-            <TouchableOpacity
-              onPress={() => openVideo(ex.video_link)}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              style={styles.playButton}
-            >
-              <Ionicons name="play-circle-outline" size={20} color="#D4AF37" />
-            </TouchableOpacity>
-          )}
-        </View>
-        {prescription ? (
-          <Text style={[styles.prescriptionText, { color: colors.textSecondary }]}>
-            {prescription}
-          </Text>
-        ) : null}
-        {logged && (logged.weight || logged.reps) ? (
-          <Text style={[styles.loggedText, { color: '#D4AF37' }]}>
-            logged: {logged.weight || '?'} × {logged.reps || '?'}
-          </Text>
-        ) : null}
-      </TouchableOpacity>
-    );
-  };
-
-  const renderCard = (card) => {
-    if (!card) return null;
-    const type = typeof card.workout_type === 'string' ? card.workout_type : null;
-    const icon = TYPE_ICONS[type] || 'clipboard-outline';
-    const exercises = Array.isArray(card.exercises) ? card.exercises : [];
-    const isDone = card.status === 'done';
-    const isUpdating = updatingCardId === card.id;
-    return (
-      <View
-        key={card.id || `${card.title}-${type}`}
-        style={[
-          styles.card,
-          {
-            backgroundColor: isDarkMode ? '#222222' : '#FFFFFF',
-            borderColor: isDone ? '#D4AF37' : (isDarkMode ? 'rgba(255,255,255,0.1)' : colors.border),
-          },
-        ]}
-      >
-        <View style={styles.cardHeader}>
-          <Text style={[styles.cardTitle, { color: colors.text }]} numberOfLines={2}>
-            {card.title || 'Session'}
-          </Text>
-          {type ? (
-            <View style={[styles.typeChip, { borderColor: '#D4AF37' }]}>
-              <Ionicons name={icon} size={11} color="#D4AF37" style={{ marginRight: 4 }} />
-              <Text style={styles.typeChipText}>{type}</Text>
-            </View>
-          ) : null}
-        </View>
-        {card.coach_note ? (
-          <Text style={[styles.coachNote, { color: colors.textSecondary }]}>
-            “{card.coach_note}”
-          </Text>
-        ) : null}
-        {exercises.map(renderExerciseRow)}
-        <View style={styles.cardActions}>
-          {isDone ? (
-            <View style={styles.doneBadge}>
-              <Ionicons name="checkmark-circle" size={16} color="#D4AF37" style={{ marginRight: 4 }} />
-              <Text style={styles.doneBadgeText}>Done</Text>
-            </View>
-          ) : (
-            <TouchableOpacity
-              onPress={() => setCardStatus(card, 'done')}
-              disabled={isUpdating}
-              style={[styles.actionButton, styles.doneButton, isUpdating && { opacity: 0.5 }]}
-            >
-              {isUpdating ? (
-                <ActivityIndicator size="small" color="#1A1A1A" />
-              ) : (
-                <Text style={styles.doneButtonText}>Mark done</Text>
-              )}
-            </TouchableOpacity>
-          )}
-          <TouchableOpacity
-            onPress={() => setCardStatus(card, 'skipped')}
-            disabled={isUpdating}
-            style={[
-              styles.actionButton,
-              { borderWidth: 1, borderColor: isDarkMode ? 'rgba(255,255,255,0.2)' : colors.border },
-              isUpdating && { opacity: 0.5 },
-            ]}
-          >
-            <Text style={[styles.skipButtonText, { color: colors.textSecondary }]}>Skipped</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-    );
-  };
 
   const renderBubble = (m, i) => {
     const isUser = m.role === 'user';
     return (
       <View
         key={i}
-        style={[
-          styles.bubble,
-          isUser
-            ? [styles.userBubble, { backgroundColor: '#D4AF37' }]
-            : [styles.coachBubble, { backgroundColor: isDarkMode ? '#2A2A2A' : '#FFFFFF', borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : colors.border }],
-        ]}
+        style={[styles.bubble, isUser ? styles.userBubble : styles.coachBubble]}
       >
-        <Text style={[styles.bubbleText, { color: isUser ? '#1A1A1A' : colors.text }]}>
+        <Text style={[styles.bubbleText, { color: isUser ? P.goldInk : P.text }]}>
           {m.content}
         </Text>
       </View>
@@ -563,17 +797,17 @@ export default function CoachScreen({ navigation, route }) {
   };
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
+    <SafeAreaView style={styles.container}>
       {/* Top bar — matches MemoriesScreen convention (headerShown: false on RootStack). */}
-      <View style={[styles.topBar, { borderBottomColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)' }]}>
+      <View style={styles.topBar}>
         <TouchableOpacity
           onPress={() => navigation.goBack()}
           style={styles.backButton}
           hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
         >
-          <Ionicons name="chevron-back" size={26} color={colors.text} />
+          <Ionicons name="chevron-back" size={26} color={P.text} />
         </TouchableOpacity>
-        <Text style={[styles.topBarTitle, { color: colors.text }]}>Coach</Text>
+        <Text style={styles.topBarTitle}>Coach</Text>
         <View style={{ width: 36 }} />
       </View>
 
@@ -582,6 +816,51 @@ export default function CoachScreen({ navigation, route }) {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={0}
       >
+        {/* Card zone above the feed: segmented switcher + sliding card dock.
+            The switcher stays visible when the dock is collapsed, for re-open. */}
+        {cardGroups.length > 0 && (
+          <View style={styles.segBar}>
+            {cardGroups.map(({ type, group }) => {
+              const active = openCard != null && (openCard.workout_type || 'session') === type;
+              return (
+                <TouchableOpacity
+                  key={type}
+                  onPress={() => onSegPress(group)}
+                  style={[styles.seg, active && styles.segActive]}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                >
+                  <Text style={[styles.segLabel, { color: active ? P.goldInk : P.muted }]}>
+                    {labelFor(type)}
+                  </Text>
+                  {group.length > 1 && (
+                    <View style={[styles.segCount, active && styles.segCountActive]}>
+                      <Text style={[styles.segCountText, active && { color: P.goldInk }]}>
+                        {group.length}
+                      </Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
+
+        {dockCard && (
+          <Reanimated.View style={[styles.dockWrap, dockStyle]}>
+            <ScrollView style={{ maxHeight: DOCK_MAX_HEIGHT }} keyboardShouldPersistTaps="handled">
+              <CardView
+                card={dockCard}
+                updating={updatingCardId === dockCard.id}
+                onHide={hideDock}
+                onLog={logExercise}
+                onFinish={setCardStatus}
+                onFlagDemo={confirmFlagDemo}
+              />
+            </ScrollView>
+          </Reanimated.View>
+        )}
+
         {/* Chat feed */}
         <ScrollView
           ref={feedRef}
@@ -590,28 +869,20 @@ export default function CoachScreen({ navigation, route }) {
           keyboardShouldPersistTaps="handled"
         >
           {/* Morning Pre-Flight — soft once-a-day readiness check-in, above the messages */}
-          <MorningPreFlight colors={colors} isDarkMode={isDarkMode} />
+          <MorningPreFlight />
           {messages.length === 0 && !busy ? (
             <View style={styles.emptyState}>
-              <Ionicons name="chatbubbles-outline" size={44} color="#D4AF37" />
-              <Text style={[styles.emptyStateText, { color: colors.textSecondary }]}>
-                {EMPTY_STATE_LINE}
-              </Text>
+              <Ionicons name="chatbubbles-outline" size={44} color={P.gold} />
+              <Text style={styles.emptyStateText}>{EMPTY_STATE_LINE}</Text>
             </View>
           ) : (
             messages.map(renderBubble)
           )}
           {busy && (
-            <View
-              style={[
-                styles.bubble,
-                styles.coachBubble,
-                { backgroundColor: isDarkMode ? '#2A2A2A' : '#FFFFFF', borderColor: isDarkMode ? 'rgba(255,255,255,0.08)' : colors.border },
-              ]}
-            >
+            <View style={[styles.bubble, styles.coachBubble]}>
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <ActivityIndicator size="small" color="#D4AF37" style={{ marginRight: 8 }} />
-                <Text style={[styles.bubbleText, { color: colors.textSecondary, fontStyle: 'italic' }]}>
+                <ActivityIndicator size="small" color={P.gold} style={{ marginRight: 8 }} />
+                <Text style={[styles.bubbleText, { color: P.muted, fontStyle: 'italic' }]}>
                   Coach is thinking…
                 </Text>
               </View>
@@ -621,9 +892,9 @@ export default function CoachScreen({ navigation, route }) {
 
         {/* Capped banner — dismissible; cards stay interactive, input stays live. */}
         {capped && !bannerDismissed && (
-          <View style={[styles.cappedBanner, { backgroundColor: isDarkMode ? 'rgba(212,175,55,0.12)' : 'rgba(212,175,55,0.15)', borderColor: '#D4AF37' }]}>
+          <View style={styles.cappedBanner}>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.cappedText, { color: colors.text }]}>
+              <Text style={styles.cappedText}>
                 Daily coaching limit reached — your cards and plan still work. Chat resets tomorrow.
               </Text>
               {isPremium !== true && (
@@ -636,47 +907,21 @@ export default function CoachScreen({ navigation, route }) {
               onPress={() => setBannerDismissed(true)}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <Ionicons name="close" size={18} color={colors.textSecondary} />
+              <Ionicons name="close" size={18} color={P.muted} />
             </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Today's session — persistent, collapsible card dock above the input. */}
-        {cards.length > 0 && (
-          <View style={[styles.dock, { borderTopColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)' }]}>
-            <TouchableOpacity style={styles.dockHeader} onPress={() => setCardsOpen((v) => !v)} activeOpacity={0.7}>
-              <Ionicons name="today-outline" size={16} color="#D4AF37" style={{ marginRight: 6 }} />
-              <Text style={[styles.dockTitle, { color: colors.text }]}>
-                Today's session{cards.length > 1 ? `s (${cards.length})` : ''}
-              </Text>
-              <Ionicons name={cardsOpen ? 'chevron-down' : 'chevron-up'} size={18} color={colors.textSecondary} />
-            </TouchableOpacity>
-            {cardsOpen && (
-              <ScrollView style={styles.dockScroll} keyboardShouldPersistTaps="handled">
-                {cards.map(renderCard)}
-              </ScrollView>
-            )}
           </View>
         )}
 
         {/* Sunday weekly-review nudge */}
         {showReviewChip && (
-          <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingBottom: 6, gap: 8 }}>
+          <View style={styles.reviewRow}>
             <TouchableOpacity
               onPress={() => sendText(WEEKLY_REVIEW_PROMPT)}
               disabled={busy}
-              style={{
-                flex: 1,
-                paddingVertical: 10,
-                paddingHorizontal: 14,
-                borderRadius: 12,
-                borderWidth: 1,
-                borderColor: 'rgba(212,175,55,0.45)',
-                backgroundColor: 'rgba(212,175,55,0.12)',
-              }}
+              style={styles.reviewChip}
               testID="weekly-review-chip"
             >
-              <Text style={{ color: colors.text, fontSize: 14 }}>
+              <Text style={{ color: P.text, fontSize: 14 }}>
                 🗓 <Text style={{ fontWeight: '700' }}>It's Sunday</Text> — review last week & plan the week ahead?
               </Text>
             </TouchableOpacity>
@@ -685,26 +930,19 @@ export default function CoachScreen({ navigation, route }) {
               accessibilityLabel="Dismiss weekly review suggestion"
               style={{ padding: 8 }}
             >
-              <Text style={{ color: isDarkMode ? '#888888' : '#999999', fontSize: 16 }}>✕</Text>
+              <Text style={{ color: '#888888', fontSize: 16 }}>✕</Text>
             </TouchableOpacity>
           </View>
         )}
 
         {/* Composer */}
-        <View style={[styles.composer, { borderTopColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)' }]}>
+        <View style={styles.composer}>
           <TextInput
-            style={[
-              styles.input,
-              {
-                color: colors.text,
-                backgroundColor: isDarkMode ? '#2A2A2A' : '#FFFFFF',
-                borderColor: isDarkMode ? 'rgba(255,255,255,0.12)' : colors.border,
-              },
-            ]}
+            style={styles.input}
             value={input}
             onChangeText={setInput}
             placeholder="Talk to your coach…"
-            placeholderTextColor={isDarkMode ? '#666666' : '#999999'}
+            placeholderTextColor="#666666"
             multiline
             maxLength={2000}
             editable={!busy}
@@ -714,7 +952,7 @@ export default function CoachScreen({ navigation, route }) {
             disabled={busy || !input.trim()}
             style={[styles.sendButton, (busy || !input.trim()) && { opacity: 0.4 }]}
           >
-            <Ionicons name="arrow-up" size={22} color="#1A1A1A" />
+            <Ionicons name="arrow-up" size={22} color={P.goldInk} />
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
@@ -723,7 +961,7 @@ export default function CoachScreen({ navigation, route }) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, backgroundColor: P.bg },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -731,6 +969,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderBottomWidth: 1,
+    borderBottomColor: P.border,
   },
   backButton: {
     width: 36,
@@ -741,6 +980,7 @@ const styles = StyleSheet.create({
   topBarTitle: {
     fontSize: 17,
     fontWeight: '700',
+    color: P.text,
   },
   feedContent: {
     paddingHorizontal: 16,
@@ -759,6 +999,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     textAlign: 'center',
     marginTop: 14,
+    color: P.muted,
   },
   bubble: {
     maxWidth: '85%',
@@ -770,11 +1011,14 @@ const styles = StyleSheet.create({
   userBubble: {
     alignSelf: 'flex-end',
     borderBottomRightRadius: 4,
+    backgroundColor: P.gold,
   },
   coachBubble: {
     alignSelf: 'flex-start',
     borderBottomLeftRadius: 4,
     borderWidth: 1,
+    backgroundColor: P.card,
+    borderColor: P.border,
   },
   bubbleText: {
     fontSize: 15,
@@ -790,141 +1034,324 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     gap: 8,
+    backgroundColor: 'rgba(212,175,55,0.12)',
+    borderColor: P.gold,
   },
   cappedText: {
     fontSize: 13,
     lineHeight: 18,
+    color: P.text,
   },
   upgradeText: {
-    color: '#D4AF37',
+    color: P.gold,
     fontSize: 13,
     fontWeight: '700',
     marginTop: 4,
   },
-  dock: {
-    borderTopWidth: 1,
-    paddingTop: 4,
-  },
-  dockHeader: {
+  reviewRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-  },
-  dockTitle: {
-    flex: 1,
-    fontSize: 13,
-    fontWeight: '700',
-    letterSpacing: 0.5,
-    textTransform: 'uppercase',
-  },
-  dockScroll: {
-    maxHeight: 320,
     paddingHorizontal: 12,
+    paddingBottom: 6,
+    gap: 8,
+  },
+  reviewChip: {
+    flex: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(212,175,55,0.45)',
+    backgroundColor: 'rgba(212,175,55,0.12)',
+  },
+  // ---- Segmented card switcher (mirrors .segBar / .seg / .segCount) ----
+  segBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 10,
+  },
+  seg: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingVertical: 7,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: P.border,
+    backgroundColor: 'rgba(28,28,30,0.92)',
+  },
+  segActive: {
+    backgroundColor: P.gold,
+    borderColor: P.gold,
+  },
+  segLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  segCount: {
+    minWidth: 18,
+    height: 18,
+    paddingHorizontal: 5,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    backgroundColor: 'rgba(212,175,55,0.14)',
+    borderColor: 'rgba(212,175,55,0.4)',
+  },
+  segCountActive: {
+    backgroundColor: 'rgba(22,19,9,0.14)',
+    borderColor: 'rgba(22,19,9,0.35)',
+  },
+  segCountText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: P.gold,
+  },
+  // ---- Card dock (mirrors .cardDock / .card.pinned) ----
+  dockWrap: {
+    paddingHorizontal: 12,
+    marginBottom: 4,
   },
   card: {
-    borderRadius: 14,
+    backgroundColor: P.card,
     borderWidth: 1,
-    padding: 14,
-    marginBottom: 10,
+    borderColor: P.border,
+    borderRadius: 10,
+    padding: 16,
+    shadowColor: '#000000',
+    shadowOpacity: 0.35,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 8,
   },
   cardHeader: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
-    marginBottom: 6,
     gap: 8,
   },
   cardTitle: {
     flex: 1,
     fontSize: 16,
-    fontWeight: '700',
+    fontWeight: '600',
+    color: P.text,
   },
-  typeChip: {
+  hideBtn: {
+    borderWidth: 1,
+    borderColor: P.border,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    marginLeft: 10,
+  },
+  hideBtnText: {
+    color: P.muted,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  pillRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    gap: 6,
+    marginTop: 6,
   },
-  typeChipText: {
-    color: '#D4AF37',
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
+  pill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  pillType: {
+    borderWidth: 1,
+    borderColor: P.border,
+  },
+  pillTypeText: {
+    color: P.muted,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  pillPlanned: {
+    borderWidth: 1,
+    borderColor: P.border,
+    backgroundColor: 'transparent',
+  },
+  pillPlannedText: {
+    color: P.muted,
+    fontSize: 11,
+    fontWeight: '600',
+    textTransform: 'capitalize',
+  },
+  pillDone: {
+    backgroundColor: 'rgba(88,177,95,0.15)',
+    borderWidth: 1,
+    borderColor: 'rgba(88,177,95,0.35)',
+  },
+  pillDoneText: {
+    color: P.ok,
+    fontSize: 11,
+    fontWeight: '600',
+    textTransform: 'capitalize',
   },
   coachNote: {
+    marginTop: 8,
     fontSize: 13,
     lineHeight: 18,
     fontStyle: 'italic',
-    marginBottom: 8,
+    color: P.muted,
   },
+  exList: {
+    marginTop: 10,
+  },
+  cardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: P.border,
+  },
+  finishBtn: {
+    flex: 1,
+    backgroundColor: P.gold,
+    borderRadius: 8,
+    paddingVertical: 9,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  finishBtnText: {
+    color: P.goldInk,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  skipBtn: {
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+  },
+  skipBtnText: {
+    color: P.muted,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  // ---- Exercise rows (mirrors .exlist li / .demoChip / .presc / .logrow) ----
   exerciseRow: {
     borderTopWidth: 1,
+    borderTopColor: P.border,
     paddingVertical: 8,
   },
   exerciseNameRow: {
     flexDirection: 'row',
     alignItems: 'center',
   },
+  exNum: {
+    width: 20,
+    fontSize: 13,
+    fontWeight: '600',
+    color: P.muted,
+  },
   exerciseName: {
     flex: 1,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '700',
+    color: P.text,
   },
-  playButton: {
-    marginLeft: 8,
-  },
-  prescriptionText: {
-    fontSize: 12,
-    lineHeight: 18,
-    marginTop: 3,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-  },
-  loggedText: {
-    fontSize: 12,
-    fontWeight: '600',
-    marginTop: 3,
-  },
-  cardActions: {
+  demoChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 10,
-    gap: 10,
+    gap: 4,
+    marginLeft: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: 'rgba(212,175,55,0.45)',
   },
-  actionButton: {
-    borderRadius: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
+  demoChipGlyph: {
+    color: P.gold,
+    fontSize: 8,
+  },
+  demoChipText: {
+    color: P.gold,
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 0.7,
+    textTransform: 'uppercase',
+  },
+  presc: {
+    marginTop: 4,
+  },
+  prescLine: {
+    fontFamily: MONO,
+    fontSize: 12,
+    lineHeight: 19,
+    color: P.muted,
+    marginTop: 2,
+  },
+  prescLabel: {
+    fontWeight: '600',
+    color: '#cfcfd4',
+  },
+  volChip: {
+    alignSelf: 'flex-start',
+    marginTop: 5,
+    marginBottom: 3,
+    paddingVertical: 2,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: 'rgba(212,175,55,0.35)',
+    backgroundColor: 'rgba(212,175,55,0.08)',
+  },
+  volChipText: {
+    color: P.gold,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  volChipLabel: {
+    fontWeight: '700',
+  },
+  logRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+  },
+  logIn: {
+    width: 78,
+    backgroundColor: P.input,
+    borderWidth: 1,
+    borderColor: P.border,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 7,
+    fontSize: 13,
+    fontFamily: MONO,
+    color: P.text,
+  },
+  logX: {
+    color: P.muted,
+    fontSize: 13,
+  },
+  logSave: {
+    backgroundColor: P.input,
+    borderWidth: 1,
+    borderColor: P.border,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    minWidth: 48,
     alignItems: 'center',
     justifyContent: 'center',
-    minWidth: 96,
   },
-  doneButton: {
-    backgroundColor: '#D4AF37',
-  },
-  doneButtonText: {
-    color: '#1A1A1A',
-    fontWeight: '700',
+  logSaveText: {
+    color: P.gold,
     fontSize: 13,
-  },
-  skipButtonText: {
     fontWeight: '600',
-    fontSize: 13,
-  },
-  doneBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  doneBadgeText: {
-    color: '#D4AF37',
-    fontWeight: '700',
-    fontSize: 13,
   },
   // ---- Morning Pre-Flight ----
   pfCard: {
@@ -932,11 +1359,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     padding: 14,
     marginBottom: 12,
+    backgroundColor: P.card,
+    borderColor: P.border,
   },
   pfTitle: {
     fontSize: 14,
     fontWeight: '700',
     marginBottom: 4,
+    color: P.text,
   },
   pfRow: {
     flexDirection: 'row',
@@ -947,10 +1377,12 @@ const styles = StyleSheet.create({
   pfLabel: {
     width: 62,
     fontSize: 12,
+    color: P.muted,
   },
   pfEnd: {
     width: 34,
     fontSize: 10,
+    color: P.muted,
   },
   pfPips: {
     flex: 1,
@@ -976,6 +1408,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 8,
     fontSize: 13,
+    backgroundColor: P.input,
+    borderColor: 'rgba(255,255,255,0.12)',
+    color: P.text,
   },
   pfActions: {
     flexDirection: 'row',
@@ -985,14 +1420,14 @@ const styles = StyleSheet.create({
   },
   pfLogButton: {
     flex: 1,
-    backgroundColor: '#D4AF37',
+    backgroundColor: P.gold,
     borderRadius: 10,
     paddingVertical: 9,
     alignItems: 'center',
     justifyContent: 'center',
   },
   pfLogText: {
-    color: '#1A1A1A',
+    color: P.goldInk,
     fontWeight: '700',
     fontSize: 13,
   },
@@ -1003,6 +1438,7 @@ const styles = StyleSheet.create({
   pfSkipText: {
     fontSize: 13,
     fontWeight: '600',
+    color: P.muted,
   },
   pfConfirm: {
     flexDirection: 'row',
@@ -1010,6 +1446,7 @@ const styles = StyleSheet.create({
   },
   pfConfirmText: {
     fontSize: 13,
+    color: P.muted,
   },
   // ---- Composer ----
   composer: {
@@ -1019,6 +1456,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     gap: 8,
     borderTopWidth: 1,
+    borderTopColor: P.border,
   },
   input: {
     flex: 1,
@@ -1029,12 +1467,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 10,
     fontSize: 16,
+    backgroundColor: P.input,
+    borderColor: 'rgba(255,255,255,0.12)',
+    color: P.text,
   },
   sendButton: {
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: '#D4AF37',
+    backgroundColor: P.gold,
     alignItems: 'center',
     justifyContent: 'center',
   },
