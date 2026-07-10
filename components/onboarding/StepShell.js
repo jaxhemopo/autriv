@@ -21,6 +21,7 @@ import Animated, {
   withTiming,
   Easing,
 } from 'react-native-reanimated';
+import { Ionicons } from '@expo/vector-icons';
 import { space, radius, type, motion, screenPadding } from '../../theme/tokens';
 import ProgressDots from './ProgressDots';
 import PressableScale from './PressableScale';
@@ -31,6 +32,7 @@ const C = {
   textDim: '#AAAAAA',
   gold: '#D4AF37',
   goldInk: '#1A1A1A',
+  goldPressed: 'rgba(212,175,55,0.9)', // pressed-state tint on the ghost Back
   hairline: 'rgba(255,255,255,0.08)',
 };
 
@@ -88,8 +90,29 @@ export default function StepShell({
       </ScrollView>
       <View style={styles.footer}>
         {onBack ? (
-          <PressableScale style={styles.backButton} onPress={onBack}>
-            <Text style={styles.backText}>Back</Text>
+          // Crafted ghost Back: chevron + label in textDim, no border or heavy
+          // bg — clearly secondary to the gold primary. PressableScale supplies
+          // the 0.97 spring + light haptic; the render-prop children (RN
+          // Pressable's function-children API) tint icon + label gold while
+          // pressed.
+          <PressableScale
+            style={styles.backButton}
+            onPress={onBack}
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+          >
+            {({ pressed }) => (
+              <>
+                <Ionicons
+                  name="chevron-back"
+                  size={18}
+                  color={pressed ? C.goldPressed : C.textDim}
+                />
+                <Text style={[styles.backText, pressed && styles.backTextPressed]}>
+                  Back
+                </Text>
+              </>
+            )}
           </PressableScale>
         ) : (
           <View />
@@ -168,13 +191,20 @@ const styles = StyleSheet.create({
     borderTopColor: C.hairline,
   },
   backButton: {
-    paddingHorizontal: space.lg,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    paddingLeft: space.sm,
+    paddingRight: space.lg,
     paddingVertical: space.md,
     borderRadius: radius.pill,
   },
   backText: {
     ...type.label,
     color: C.textDim,
+  },
+  backTextPressed: {
+    color: C.goldPressed,
   },
   footerActions: {
     flexDirection: 'row',

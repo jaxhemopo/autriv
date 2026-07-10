@@ -76,9 +76,12 @@ export default function OnboardingScreen({ navigation }) {
   const [trainingWindow, setTrainingWindow] = useState('');     // '' | TrainingWindow enum
   const [hasInjury, setHasInjury] = useState(null);             // null | true | false
   const [injuryText, setInjuryText] = useState('');             // free-text (body-part + description, single field for v1)
-  // B-003 step 7: conversational intake (T14). One optional free-text turn;
+  // B-003 step 7: conversational intake (T14). All fields optional;
   // extraction happens server-side in the onboarding-intake edge function.
-  const [intakeText, setIntakeText] = useState('');
+  const [eventText, setEventText] = useState('');       // optional: specific event/challenge (what + when)
+  const [weaknessText, setWeaknessText] = useState(''); // optional: weakness / nagging area to work on
+  const [freeText, setFreeText] = useState('');          // the open "anything else" turn (was intakeText)
+  const [intakeFocusField, setIntakeFocusField] = useState(null); // UI-only: gold focus ring ('event' | 'weakness')
   const { refreshData, showPaywall } = useUser();
 
   useEffect(() => {
@@ -444,7 +447,9 @@ export default function OnboardingScreen({ navigation }) {
         return;
       }
 
-      const text = intakeText.trim();
+      // TODO: eventText / weaknessText are collected but not yet sent — they
+      // get wired into the plan generator in the next step.
+      const text = freeText.trim();
       if (send && text.length > 0) {
         // Best-effort fallback: if the edge function is unreachable or errors,
         // stash the raw text in user_profiles.onboarding_tags so the user's
@@ -1271,7 +1276,8 @@ export default function OnboardingScreen({ navigation }) {
   }
 
   // ── B-003 step 7: conversational intake (T14) ──
-  // One optional free-text turn. The model extraction (dislikes, motivation,
+  // Two optional targeted prompts (event/challenge, weakness) stacked above
+  // one optional open turn. The model extraction (dislikes, motivation,
   // durable memories) runs server-side in the onboarding-intake edge function,
   // invoked fire-and-forget from handleIntakeFinish. Skip carries no penalty.
   if (steps[step] === 'intake') {
@@ -1285,7 +1291,12 @@ export default function OnboardingScreen({ navigation }) {
         onNext={() => handleIntakeFinish(true)}
         onBack={() => { if (!loading) setStep(step - 1); }}
         nextLabel={loading ? 'Finishing...' : 'Send & finish'}
-        nextDisabled={loading || intakeText.trim().length === 0}
+        nextDisabled={
+          loading ||
+          (freeText.trim().length === 0 &&
+            eventText.trim().length === 0 &&
+            weaknessText.trim().length === 0)
+        }
         nextTestID="intake-send"
         secondaryLabel="Skip"
         onSecondary={() => handleIntakeFinish(false)}
@@ -1299,12 +1310,59 @@ export default function OnboardingScreen({ navigation }) {
           </Text>
         </View>
 
+        {/* Optional targeted prompts — calm stacked set above the open turn. */}
+        <View style={intakeStyles.fieldSection}>
+          <View style={intakeStyles.fieldLabelRow}>
+            <View style={intakeStyles.fieldAccent} />
+            <Text style={intakeStyles.fieldLabel}>
+              Are you training for a specific event or challenge? (a match, a race, a trip — tell me what and when)
+            </Text>
+          </View>
+          <TextInput
+            style={[
+              intakeStyles.fieldInput,
+              intakeFocusField === 'event' && intakeStyles.fieldInputFocused,
+            ]}
+            placeholder="e.g. rugby season opener in March"
+            placeholderTextColor="#AAAAAA"
+            value={eventText}
+            onChangeText={setEventText}
+            onFocus={() => setIntakeFocusField('event')}
+            onBlur={() => setIntakeFocusField(null)}
+            maxLength={200}
+            testID="intake-event"
+          />
+        </View>
+
+        <View style={intakeStyles.fieldSection}>
+          <View style={intakeStyles.fieldLabelRow}>
+            <View style={intakeStyles.fieldAccent} />
+            <Text style={intakeStyles.fieldLabel}>
+              Any weakness or nagging area you want to work on?
+            </Text>
+          </View>
+          <TextInput
+            style={[
+              intakeStyles.fieldInput,
+              intakeFocusField === 'weakness' && intakeStyles.fieldInputFocused,
+            ]}
+            placeholder="e.g. weak hamstrings, tight shoulders"
+            placeholderTextColor="#AAAAAA"
+            value={weaknessText}
+            onChangeText={setWeaknessText}
+            onFocus={() => setIntakeFocusField('weakness')}
+            onBlur={() => setIntakeFocusField(null)}
+            maxLength={200}
+            testID="intake-weakness"
+          />
+        </View>
+
         <TextInput
           style={intakeStyles.input}
           placeholder="Type anything — or skip"
           placeholderTextColor="#AAAAAA"
-          value={intakeText}
-          onChangeText={setIntakeText}
+          value={freeText}
+          onChangeText={setFreeText}
           multiline
           maxLength={2000}
           testID="intake-text"
@@ -1530,6 +1588,40 @@ const intakeStyles = StyleSheet.create({
     fontWeight: '400',
     color: P.text,
     lineHeight: 20,
+  },
+  fieldSection: {
+    marginBottom: space.lg,
+  },
+  fieldLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: space.sm,
+    marginBottom: space.sm,
+  },
+  fieldAccent: {
+    width: 3,
+    alignSelf: 'stretch',
+    borderRadius: 2,
+    backgroundColor: P.gold,
+  },
+  fieldLabel: {
+    ...type.caption,
+    flex: 1,
+    color: P.textDim,
+    lineHeight: 17,
+  },
+  fieldInput: {
+    borderWidth: 1,
+    borderColor: P.hairline,
+    borderRadius: radius.card,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
+    backgroundColor: P.card,
+    color: P.text,
+    fontSize: 15,
+  },
+  fieldInputFocused: {
+    borderColor: P.gold,
   },
   input: {
     borderWidth: 1,
