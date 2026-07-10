@@ -31,6 +31,7 @@ import {
   Dimensions,
 } from 'react-native';
 import Reanimated, { useSharedValue, useAnimatedStyle, withTiming } from 'react-native-reanimated';
+import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -63,9 +64,10 @@ const P = {
 
 const MONO = Platform.select({ ios: 'Menlo', android: 'monospace' });
 
-// Dock sizing/motion — mirrors .card.pinned { max-height: 56vh } and the
+// Dock sizing/motion — the exercise LIST scrolls inside the card (header and
+// footer stay fixed); ~46% of window height keeps Finish/Skip always reachable.
 // 0.28s cardDock transition (== motion.screenMs).
-const DOCK_MAX_HEIGHT = Math.round(Dimensions.get('window').height * 0.56);
+const LIST_MAX_HEIGHT = Math.round(Dimensions.get('window').height * 0.46);
 const DOCK_SLIDE = Dimensions.get('window').width;
 const DOCK_MS = motion.screenMs; // ~280ms
 
@@ -248,9 +250,11 @@ function ExerciseRow({ ex, index, showLog, onLog, onFlagDemo }) {
 }
 
 // ---- Card view (docked) --------------------------------------------------------
-// Header: title + "Hide ›". Pills: type + planned/done status. Coach note in
-// quotes. Exercise list. Footer: solid-gold Finish (→ "Completed ✓" when done)
-// + quiet Skip. Mirrors CardView in ChatCoach.tsx.
+// Three fixed zones: header (title + "Hide ›", pills, coach note) never scrolls;
+// ONLY the exercise list scrolls, capped at LIST_MAX_HEIGHT with soft gradient
+// fades at both scroll edges instead of a hard clip; footer (solid-gold Finish
+// → "Completed ✓" when done, + quiet Skip) is always visible. Mirrors CardView
+// in ChatCoach.tsx.
 function CardView({ card, updating, onHide, onLog, onFinish, onFlagDemo }) {
   const type = typeof card.workout_type === 'string' ? card.workout_type : null;
   const exercises = Array.isArray(card.exercises) ? card.exercises : [];
@@ -292,19 +296,39 @@ function CardView({ card, updating, onHide, onLog, onFinish, onFlagDemo }) {
 
       {card.coach_note ? <Text style={styles.coachNote}>“{card.coach_note}”</Text> : null}
 
-      <View style={styles.exList}>
-        {exercises.map((ex, i) =>
-          ex && typeof ex === 'object' ? (
-            <ExerciseRow
-              key={`${typeof ex.name === 'string' ? ex.name : 'ex'}-${i}`}
-              ex={ex}
-              index={i}
-              showLog={loggable}
-              onLog={(w, r) => onLog(card, i, w, r)}
-              onFlagDemo={onFlagDemo}
-            />
-          ) : null,
-        )}
+      {/* Scrollable middle: ONLY the exercise list. Pinned gradient fades at the
+          top and bottom edges replace the hard clip line; they're paint-only
+          (pointerEvents none) so rows underneath stay tappable. */}
+      <View style={styles.exListWrap}>
+        <ScrollView
+          style={{ maxHeight: LIST_MAX_HEIGHT }}
+          contentContainerStyle={styles.exListContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          {exercises.map((ex, i) =>
+            ex && typeof ex === 'object' ? (
+              <ExerciseRow
+                key={`${typeof ex.name === 'string' ? ex.name : 'ex'}-${i}`}
+                ex={ex}
+                index={i}
+                showLog={loggable}
+                onLog={(w, r) => onLog(card, i, w, r)}
+                onFlagDemo={onFlagDemo}
+              />
+            ) : null,
+          )}
+        </ScrollView>
+        <LinearGradient
+          colors={['#1c1c1e', 'rgba(28,28,30,0)']}
+          style={styles.fadeTop}
+          pointerEvents="none"
+        />
+        <LinearGradient
+          colors={['rgba(28,28,30,0)', '#1c1c1e']}
+          style={styles.fadeBottom}
+          pointerEvents="none"
+        />
       </View>
 
       {/* Close-out footer: the one solid-gold action on the card, plus a quiet skip. */}
@@ -863,16 +887,16 @@ export default function CoachScreen({ navigation, route }) {
 
         {dockCard && (
           <Reanimated.View style={[styles.dockWrap, dockStyle]}>
-            <ScrollView style={{ maxHeight: DOCK_MAX_HEIGHT }} keyboardShouldPersistTaps="handled">
-              <CardView
-                card={dockCard}
-                updating={updatingCardId === dockCard.id}
-                onHide={hideDock}
-                onLog={logExercise}
-                onFinish={setCardStatus}
-                onFlagDemo={confirmFlagDemo}
-              />
-            </ScrollView>
+            {/* Scrolling lives INSIDE CardView (exercise list only) so the card's
+                header and Finish/Skip footer stay fixed and always reachable. */}
+            <CardView
+              card={dockCard}
+              updating={updatingCardId === dockCard.id}
+              onHide={hideDock}
+              onLog={logExercise}
+              onFinish={setCardStatus}
+              onFlagDemo={confirmFlagDemo}
+            />
           </Reanimated.View>
         )}
 
@@ -1132,11 +1156,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     marginBottom: 4,
   },
+  // Radius + shadow live on this outer View, which must NOT have
+  // overflow:'hidden' — that kills shadows on iOS. The gradient fades sit well
+  // inside the padded scroll area, so no inner clipping wrapper is needed.
   card: {
     backgroundColor: P.card,
     borderWidth: 1,
     borderColor: P.border,
-    borderRadius: 10,
+    borderRadius: 14,
     padding: 16,
     shadowColor: '#000000',
     shadowOpacity: 0.35,
@@ -1218,8 +1245,28 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
     color: P.muted,
   },
-  exList: {
+  exListWrap: {
     marginTop: 10,
+    position: 'relative',
+  },
+  exListContent: {
+    paddingBottom: 12, // last row never sits flush against the footer hairline
+  },
+  fadeTop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 20,
+    zIndex: 2,
+  },
+  fadeBottom: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: 20,
+    zIndex: 2,
   },
   cardFooter: {
     flexDirection: 'row',
