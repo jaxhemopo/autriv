@@ -7,6 +7,9 @@ import { GoogleAuthService } from '../services/GoogleAuthService';
 import { MacroCalculatorService } from '../services/MacroCalculatorService';
 import * as AppleAuthentication from 'expo-apple-authentication';
 import { useUser } from '../context/UserContext';
+import StepShell from '../components/onboarding/StepShell';
+import SelectCard from '../components/onboarding/SelectCard';
+import StepTransition from '../components/onboarding/StepTransition';
 
 const steps = [
   'auth',
@@ -480,7 +483,10 @@ export default function OnboardingScreen({ navigation }) {
     }
   };
 
-  // Step renderers
+  // Step renderers — each branch below returns the body for the current step,
+  // unchanged. They're wrapped in renderStepBody so the single return at the
+  // bottom can mount the StepTransition slide/fade container keyed by step.
+  const renderStepBody = () => {
   if (steps[step] === 'auth') {
     return (
       <KeyboardAvoidingView
@@ -1182,45 +1188,25 @@ export default function OnboardingScreen({ navigation }) {
     };
 
     return (
-      <View style={stepStyle}>
-        <Text style={stepTitle}>Fitness Goal</Text>
-        <Text style={{ alignSelf: 'flex-start', marginBottom: 6, fontWeight: '600', fontSize: 14, color: '#AAAAAA' }}>
-          What's your primary goal?
-        </Text>
-        <View style={{ width: '100%', marginTop: 20 }}>
-          {goalOptions.map(opt => (
-            <TouchableOpacity
-              key={opt.value}
-              style={{
-                paddingHorizontal: 20,
-                paddingVertical: 18,
-                borderRadius: 12,
-                backgroundColor: goal === opt.value ? '#D4AF37' : '#2A2A2A',
-                marginBottom: 12,
-                borderWidth: 2,
-                borderColor: goal === opt.value ? '#D4AF37' : '#404040',
-              }}
-              onPress={() => handleGoalSelect(opt.value)}
-            >
-              <Text style={{ color: goal === opt.value ? '#fff' : '#F5F5F5', fontWeight: '600', fontSize: 18 }}>
-                {opt.label}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-        <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 24 }}>
-          <TouchableOpacity
-            style={goal ? nextButtonStyle : { ...nextButtonStyle, backgroundColor: '#e2e8f0' }}
-            onPress={() => goal && setStep(step + 1)}
-            disabled={!goal}
-          >
-            <Text style={{ ...nextButtonText, color: goal ? '#fff' : '#64748b' }}>Next</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={backButtonStyle} onPress={() => setStep(step - 1)}>
-            <Text style={backButtonText}>Back</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
+      <StepShell
+        stepIndex={step}
+        totalSteps={steps.length}
+        coachLine="First — what are we chasing?"
+        title="Fitness Goal"
+        subtitle="What's your primary goal?"
+        onNext={() => goal && setStep(step + 1)}
+        onBack={() => setStep(step - 1)}
+        nextDisabled={!goal}
+      >
+        {goalOptions.map(opt => (
+          <SelectCard
+            key={opt.value}
+            label={opt.label}
+            selected={goal === opt.value}
+            onPress={() => handleGoalSelect(opt.value)}
+          />
+        ))}
+      </StepShell>
     );
   }
   if (steps[step] === 'calculator') {
@@ -1765,6 +1751,15 @@ export default function OnboardingScreen({ navigation }) {
     );
   }
   return null;
+  };
+
+  // Single mount point: the step body slides + fades on step changes
+  // (forward: in from the right; back: in from the left).
+  return (
+    <StepTransition stepIndex={step}>
+      {renderStepBody()}
+    </StepTransition>
+  );
 }
 
 const inputStyle = { width: 240, borderWidth: 1, borderColor: '#404040', borderRadius: 8, marginBottom: 12, padding: 8, backgroundColor: '#2A2A2A', color: '#F5F5F5' };
