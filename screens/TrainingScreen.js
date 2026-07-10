@@ -797,7 +797,7 @@ const TrainingScreen = ({ navigation }) => {
                   ) : (
                     <>
                       <PressableScale
-                        onPress={() => navigation.navigate('Coach')}
+                        onPress={() => navigation.navigate('Coach', { openTodayCard: true })}
                         hapticStyle="medium"
                       >
                         {/* THE one gold-filled element on this screen. */}

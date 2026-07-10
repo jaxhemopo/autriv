@@ -84,64 +84,60 @@ const labelFor = (t) =>
 // ---- Per-exercise log variant ------------------------------------------------
 // New coach-chat cards carry an explicit ex.log_type
 // ('weight_reps' | 'distance_time' | 'time' | 'reps' | 'none'); legacy cards
-// don't, so we infer from name + prescription. Inference order matters:
-// none-keywords are checked first so "hip mobility walk" lands `none`, not
-// `distance_time`; and the name is tested before the prescription so the
-// movement itself wins over its dosing text.
+// don't, so we infer from the exercise NAME only, then fall back to the card's
+// workout_type. Prescription text is never scanned wholesale — Rest/Tempo lines
+// are full of 'min'/'sec' tokens that used to misclassify strength lifts as
+// time-based. The single exception: the "Volume:" line, consulted only as a
+// tiebreaker for the conditioning fallback.
 const LOG_TYPES = ['weight_reps', 'distance_time', 'time', 'reps', 'none'];
 
 // Non-loggable prep/recovery work: stretch, mobility, foam roll, activation,
 // breathing, warm-up-only drills, plus classic bodyweight mobility flows.
 const NONE_RE =
   /stretch|mobilit|foam roll|activation|breathing|breath work|warm[- ]?up|\bprep\b|cool[- ]?down|cat[- ]?cow|child'?s pose|down(?:ward)?[- ]dog|\bpigeon\b|\bcobra\b|90\/90/i;
-// Distance-based conditioning: movement keywords or distance units.
-const DIST_RE =
-  /\b(?:runs?|jogs?|sprints?|rows?|ergs?|bikes?|cycl(?:e|es|ing)|ski|swims?|sleds?|carr(?:y|ies|ied)|farmer'?s?)\b|\bkm\b|\d\s*km\b|metre|meter|\bmiles?\b|\bpace\b|\d+\s*m\b/i;
-// Duration-based work: zones/intervals/holds or an explicit min/sec duration.
-const TIME_RE =
-  /\bz2\b|zone\s*2|\bamrap\b|\bemom\b|\bplanks?\b|\bholds?\b|for time|\d+(?:\.\d+)?\s*(?:min(?:ute)?s?|sec(?:ond)?s?|s)\b/i;
-// Load cues — their presence means weight × reps, not bodyweight reps.
-// (\bweight\b does not match inside "bodyweight".)
-const LOAD_RE =
-  /\d\s*(?:kg|lb)s?\b|\bkgs?\b|\blbs?\b|dumbbell|barbell|kettlebell|\bweight(?:ed)?\b/i;
-// Rep mentions: the word itself, or an N×M volume pattern.
-const REPS_RE = /\breps?\b|\d+\s*[x×]\s*\d+/i;
-// Staple loaded movements — a "Back Squat 5x5" with no explicit kg is still
-// weight × reps, not bodyweight reps…
-const LOADED_MOVE_RE =
-  /squat|deadlift|\brdl\b|bench|press|curl|clean|snatch|shrug|pull[- ]?down|\bfly(?:e|es|s)?\b|hip thrust|good morning|leg (?:extension|curl)|(?:calf|lateral|front) raise/i;
-// …unless the text says it's explicitly bodyweight.
-const BW_RE =
-  /body[- ]?weight|\bbw\b|push[- ]?ups?|pull[- ]?ups?|chin[- ]?ups?|\bdips?\b|\bburpees?\b|air squat/i;
+// Distance-based conditioning in the NAME: movement keywords or distance units.
+const DIST_NAME_RE =
+  /\b(?:runs?|jogs?|sprints?|rows?|ergs?|bikes?|cycl(?:e|es|ing)|ski|swims?|sleds?|carr(?:y|ies|ied)|farmer'?s?)\b|\bkm\b|\d\s*km\b|metre|meter|\bmiles?\b|\d+\s*m\b/i;
+// Loaded-row guard: an implement in the NAME forces weight × reps over
+// 'row'/'carry' — "Dumbbell Row" is a strength pull, not the erg.
+const LOADED_IMPLEMENT_RE = /dumbbell|barbell|kettlebell|cable|machine|landmine/i;
+// Duration-based work by NAME: holds, density formats, zones.
+const TIME_NAME_RE = /\bplanks?\b|\bholds?\b|\bamrap\b|\bemom\b|\bz2\b|zone\s*2|for time/i;
+// Volume-line tiebreakers (used ONLY for the conditioning fallback).
+const VOL_DIST_RE = /\bkm\b|metre|meter|\bmiles?\b|\d+(?:\.\d+)?\s*m\b/i;
+const VOL_REPS_RE = /\breps?\b|\d+\s*[x×]\s*\d+/i;
 
-// One text (name OR prescription) against the categories, in spec order.
-// `combined` (name + prescription) supplies load context: a loaded "row" is
-// a strength pull (dumbbell/barbell row), not the erg.
-function inferFromText(text, combined) {
-  const t = String(text || '').toLowerCase();
-  if (!t.trim()) return null;
-  if (NONE_RE.test(t)) return 'none';
-  const distText = LOAD_RE.test(combined) ? t.replace(/\brows?\b/g, ' ') : t;
-  if (DIST_RE.test(distText)) return 'distance_time';
-  if (TIME_RE.test(t)) return 'time';
-  if (
-    REPS_RE.test(t) &&
-    !LOAD_RE.test(combined) &&
-    (BW_RE.test(combined) || !LOADED_MOVE_RE.test(combined))
-  ) {
-    return 'reps';
-  }
-  return null;
+// The ONLY prescription text the resolver may consult: the "Volume:" line.
+// Rest:/Tempo:/Setup:/Execution: lines are never read.
+function volumeLineOf(prescription) {
+  if (typeof prescription !== 'string') return '';
+  return prescription.split('\n').find((l) => /^\s*volume\s*:/i.test(l)) || '';
 }
 
-function resolveLogType(ex) {
+// Explicit log_type → name-only inference → card workout_type default.
+function resolveLogType(ex, cardType) {
   const explicit =
     typeof ex?.log_type === 'string' ? ex.log_type.trim().toLowerCase() : '';
   if (LOG_TYPES.includes(explicit)) return explicit;
+
   const name = typeof ex?.name === 'string' ? ex.name : '';
-  const presc = typeof ex?.prescription === 'string' ? ex.prescription : '';
-  const combined = `${name}\n${presc}`.toLowerCase();
-  return inferFromText(name, combined) || inferFromText(presc, combined) || 'weight_reps';
+  if (NONE_RE.test(name)) return 'none';
+  if (DIST_NAME_RE.test(name)) {
+    return LOADED_IMPLEMENT_RE.test(name) ? 'weight_reps' : 'distance_time';
+  }
+  if (TIME_NAME_RE.test(name)) return 'time';
+
+  // Name told us nothing — default by the CARD's workout_type.
+  const t = typeof cardType === 'string' ? cardType.toLowerCase() : '';
+  if (t === 'strength') return 'weight_reps';
+  if (t === 'conditioning') {
+    const vol = volumeLineOf(ex?.prescription);
+    if (VOL_DIST_RE.test(vol)) return 'distance_time';
+    if (VOL_REPS_RE.test(vol)) return 'reps';
+    return 'distance_time';
+  }
+  if (t === 'mobility' || t === 'rehab-prehab') return 'none';
+  return 'weight_reps';
 }
 
 // Prescription lines are "Label: value" (Setup / Volume / Execution / Rest).
@@ -211,11 +207,11 @@ function PrescriptionBlock({ text }) {
 // renders structured below; the log row variant comes from resolveLogType —
 // weight × reps, distance + time, mm:ss, reps, or a ghost "Mark done" check
 // for non-loggable work — and persists into the card's exercises jsonb.
-function ExerciseRow({ ex, index, onLog, onFlagDemo }) {
+function ExerciseRow({ ex, index, cardType, onLog, onFlagDemo }) {
   const name = typeof ex?.name === 'string' ? ex.name : 'Exercise';
   const hasVideo = typeof ex?.video_link === 'string' && ex.video_link.length > 0;
   const prescription = typeof ex?.prescription === 'string' ? ex.prescription : null;
-  const logType = resolveLogType(ex);
+  const logType = resolveLogType(ex, cardType);
 
   // Shape-tolerant prefill: the agent now writes typed shapes ({top_weight,
   // reps} | {distance, duration} | {duration} | {reps} | {done}); older rows
@@ -486,6 +482,7 @@ function CardView({ card, updating, onHide, onLog, onFinish, onFlagDemo }) {
                 key={`${typeof ex.name === 'string' ? ex.name : 'ex'}-${i}`}
                 ex={ex}
                 index={i}
+                cardType={type}
                 onLog={(logged) => onLog(card, i, logged)}
                 onFlagDemo={onFlagDemo}
               />
@@ -820,6 +817,32 @@ export default function CoachScreen({ navigation, route }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Auto-open today's card when arriving with { openTodayCard: true } (e.g.
+  // TrainingScreen's "Start today's session" CTA). Cards land async, so the
+  // request is parked in a ref and consumed exactly once the moment cards
+  // exist — after that it's null, so refetches never re-open a card the
+  // athlete has hidden. Depending on route?.params (object identity) re-arms
+  // on a fresh navigate even when the screen stayed mounted.
+  const autoOpenRef = useRef(null);
+  useEffect(() => {
+    if (route?.params?.openTodayCard) {
+      autoOpenRef.current = { cardId: route.params.openCardId ?? null };
+    }
+  }, [route?.params]);
+
+  useEffect(() => {
+    const req = autoOpenRef.current;
+    if (!req || cards.length === 0) return;
+    const target =
+      (req.cardId && cards.find((c) => c.id === req.cardId)) ||
+      cards.find((c) => c.status !== 'done') ||
+      cards[0];
+    autoOpenRef.current = null;
+    if (target?.id) openCardById(target.id);
+    // The switcher's active segment derives from openCard.workout_type, so
+    // opening the card selects its type segment automatically.
+  }, [cards, openCardById]);
+
   // Auto-scroll the feed on new messages / thinking state.
   useEffect(() => {
     const t = setTimeout(() => {
@@ -970,7 +993,9 @@ export default function CoachScreen({ navigation, route }) {
 
   // ── Segmented switcher: group today's cards by type ──
   // One segment per workout_type, count badge when a type has >1 card. Tap
-  // opens the first card of that type; tapping again cycles within the type.
+  // opens the first card of that type; tapping again cycles within the type —
+  // unless the type has a single card and it's already open, in which case the
+  // tap collapses the dock (same animated hide path as the Hide button).
   const cardGroups = [];
   for (const c of cards) {
     const type = c?.workout_type || 'session';
@@ -982,6 +1007,10 @@ export default function CoachScreen({ navigation, route }) {
   const onSegPress = (group) => {
     hapticLight();
     const idx = group.findIndex((c) => c.id === openId);
+    if (idx >= 0 && group.length === 1) {
+      hideDock();
+      return;
+    }
     const next = group[(idx + 1) % group.length] || group[0];
     if (next?.id) openCardById(next.id);
   };
