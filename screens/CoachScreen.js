@@ -37,6 +37,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { supabase } from '../supabaseClient';
 import { useUser } from '../context/UserContext';
 import { motion } from '../theme/tokens';
+import { retireStaleCards } from '../services/AgentCardHygiene';
 
 const EMPTY_STATE_LINE = 'Tell me how you\'re feeling today, or ask for a session.';
 
@@ -578,6 +579,20 @@ export default function CoachScreen({ navigation, route }) {
 
   // ── Cards: fetch today's from agent_workout_cards (RLS scopes to user) ──
   const fetchCards = useCallback(async () => {
+    // Stale-card guardrail — fire-and-forget (never blocks the fetch); if any
+    // yesterday-or-older 'planned' cards got retired, refetch quietly.
+    supabase.auth
+      .getUser()
+      .then(({ data }) => {
+        const uid = data?.user?.id;
+        if (!uid) return null;
+        return retireStaleCards(supabase, uid, localToday());
+      })
+      .then((res) => {
+        if (res && res.retired > 0) fetchCards();
+      })
+      .catch(() => {});
+
     try {
       const { data, error } = await supabase
         .from('agent_workout_cards')

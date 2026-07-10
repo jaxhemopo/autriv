@@ -40,6 +40,7 @@ import Animated, {
 import { useTheme } from '../context/ThemeContext';
 import { space, radius, type, motion, screenPadding } from '../theme/tokens';
 import { supabase } from '../supabaseClient';
+import { retireStaleCards } from '../services/AgentCardHygiene';
 
 const GOLD = '#D4AF37';
 
@@ -294,6 +295,20 @@ const TrainingScreen = ({ navigation }) => {
     const todayYmd = localToday();
     const todayD = parseLocalDate(todayYmd);
 
+    // Stale-card guardrail — fire-and-forget (never blocks render); if any
+    // yesterday-or-older 'planned' cards got retired, refetch quietly.
+    supabase.auth
+      .getUser()
+      .then(({ data }) => {
+        const uid = data?.user?.id;
+        if (!uid) return null;
+        return retireStaleCards(supabase, uid, todayYmd);
+      })
+      .then((res) => {
+        if (res && res.retired > 0) loadAgentToday();
+      })
+      .catch(() => {});
+
     let state = null;
     try {
       const { data, error } = await supabase.from('agent_program_state').select('*');
@@ -373,7 +388,7 @@ const TrainingScreen = ({ navigation }) => {
         try {
           const { data, error } = await supabase
             .from('agent_goals')
-            .select('goal_text, deadline')
+            .select('goal_text, deadline, metric, target_value')
             .eq('status', 'active')
             .order('deadline', { ascending: true })
             .limit(6);
@@ -596,8 +611,31 @@ const TrainingScreen = ({ navigation }) => {
   );
 
   const intentText = weekEpisode?.outlook || weekEpisode?.summary || null;
-  const goalWeeks = nearestGoal ? weeksLeft(nearestGoal.deadline) : null;
-  const showIntentCard = !!intentText || !!nearestGoal;
+  // The nearest goal renders in its own card above the hero; the intent card
+  // shows only the episode outlook (goal line removed to avoid saying it twice).
+  const showIntentCard = !!intentText;
+
+  // Goal countdown chip: weeks when ≥14 days out, days when closer, "due" at 0.
+  const goalDaysLeft = (() => {
+    const d = parseLocalDate(nearestGoal?.deadline);
+    if (!d) return null;
+    return daysBetween(startOfDay(new Date()), d);
+  })();
+  const goalChipLabel =
+    goalDaysLeft == null
+      ? null
+      : goalDaysLeft >= 14
+        ? `${Math.floor(goalDaysLeft / 7)}w left`
+        : goalDaysLeft > 0
+          ? `${goalDaysLeft}d left`
+          : 'due';
+  const goalChipGold = goalDaysLeft != null && goalDaysLeft < 14; // <2 weeks
+
+  // Quiet program band — hidden entirely when there's no active program.
+  const showProgramBand =
+    !!programState &&
+    programState.current_week != null &&
+    programState.program_length_weeks != null;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
@@ -614,10 +652,73 @@ const TrainingScreen = ({ navigation }) => {
           />
         }
       >
+        {/* PROGRAM BAND — quiet, not a card, no CTA. Sits above everything
+            (programState is null while loading, so it never tops the skeleton). */}
+        {showProgramBand && (
+          <View style={styles.programBand}>
+            <Text style={styles.programBandLine} numberOfLines={1}>
+              <Text style={{ color: GOLD }}>
+                {`Week ${programState.current_week}/${programState.program_length_weeks}`}
+              </Text>
+              {programState.phase_name ? (
+                <Text style={{ color: colors.textSecondary }}>{` · ${programState.phase_name}`}</Text>
+              ) : null}
+            </Text>
+            {programState.block_intent ? (
+              <Text
+                style={[styles.programBandIntent, { color: colors.textSecondary }]}
+                numberOfLines={1}
+              >
+                {programState.block_intent}
+              </Text>
+            ) : null}
+          </View>
+        )}
+
         {!agentLoaded ? (
           renderSkeleton()
         ) : (
           <FadeSlideIn>
+            {/* ACTIVE GOAL — nearest-deadline active goal; tap opens the Coach
+                pre-seeded with a check-in about it. Hidden when no active goal. */}
+            {nearestGoal && (
+              <PressableScale
+                style={[styles.goalCard, cardSurface]}
+                onPress={() =>
+                  navigation.navigate('Coach', {
+                    seed: `Let's talk about my goal: "${nearestGoal.goal_text}" — how am I tracking and what should this week look like?`,
+                  })
+                }
+              >
+                <Ionicons name="flag" size={16} color={GOLD} style={{ marginTop: 2 }} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.goalCardText, { color: colors.text }]} numberOfLines={2}>
+                    {nearestGoal.goal_text}
+                  </Text>
+                  {nearestGoal.metric != null && nearestGoal.target_value != null ? (
+                    <Text
+                      style={[styles.goalCardMetric, { color: colors.textSecondary }]}
+                      numberOfLines={1}
+                    >
+                      {`${nearestGoal.metric}: ${nearestGoal.target_value}`}
+                    </Text>
+                  ) : null}
+                </View>
+                {goalChipLabel ? (
+                  <View style={[styles.goalChip, { borderColor: hairline }]}>
+                    <Text
+                      style={[
+                        styles.goalChipText,
+                        { color: goalChipGold ? GOLD : colors.textSecondary },
+                      ]}
+                    >
+                      {goalChipLabel}
+                    </Text>
+                  </View>
+                ) : null}
+              </PressableScale>
+            )}
+
             {/* HERO — Today's session. Structured surface for DOING; the card dock
                 and logging live in Coach, so every CTA routes there. */}
             <View
@@ -729,13 +830,8 @@ const TrainingScreen = ({ navigation }) => {
 
             {/* WEEK STRIP — done (gold ring + gold check), today (gold ring),
                 upcoming (muted), rest (dimmer). Gold as accent, never a fill. */}
+            {/* (The "Week X · phase" caption moved to the program band up top.) */}
             <View style={styles.weekStrip}>
-              {agentToday.hasProgram && (programState?.current_week || programState?.phase_name) ? (
-                <Text style={styles.weekLabel}>
-                  {programState?.current_week ? `Week ${programState.current_week}` : 'This week'}
-                  {programState?.phase_name ? ` · ${programState.phase_name}` : ''}
-                </Text>
-              ) : null}
               <View style={styles.weekRow}>
                 {agentToday.days.map((day) => (
                   <View key={day.ymd} style={[styles.weekDay, day.rest && !day.done && { opacity: 0.35 }]}>
@@ -787,34 +883,12 @@ const TrainingScreen = ({ navigation }) => {
               ))}
             </View>
 
-            {/* THIS WEEK'S INTENT — the coach's weekly outlook + the nearest goal.
-                Hidden entirely when neither exists. */}
+            {/* THIS WEEK'S INTENT — the coach's weekly outlook only (the nearest
+                goal now lives in its own card above the hero). Hidden when empty. */}
             {showIntentCard && (
               <View style={[styles.intentCard, cardSurface]}>
                 <Text style={styles.sectionKicker}>This week's intent</Text>
-                {intentText ? (
-                  <Text style={[styles.intentText, { color: colors.text }]}>{intentText}</Text>
-                ) : null}
-                {nearestGoal && goalWeeks != null ? (
-                  <View
-                    style={[
-                      styles.goalRow,
-                      intentText
-                        ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: hairline }
-                        : null,
-                    ]}
-                  >
-                    <Text
-                      style={[styles.goalText, { color: colors.textSecondary }]}
-                      numberOfLines={1}
-                    >
-                      {nearestGoal.goal_text}
-                    </Text>
-                    <Text style={[styles.goalWeeks, { color: goalWeeks <= 2 ? GOLD : colors.textSecondary }]}>
-                      {goalWeeks} weeks
-                    </Text>
-                  </View>
-                ) : null}
+                <Text style={[styles.intentText, { color: colors.text }]}>{intentText}</Text>
               </View>
             )}
 
@@ -977,17 +1051,50 @@ const styles = StyleSheet.create({
     letterSpacing: 0,
     color: GOLD,
   },
+  // ---- Program band ----
+  programBand: {
+    marginBottom: space.lg,
+  },
+  programBandLine: {
+    ...type.label,
+  },
+  programBandIntent: {
+    ...type.caption,
+    marginTop: 2,
+  },
+  // ---- Active goal card ----
+  goalCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: space.lg,
+    marginBottom: space.lg,
+  },
+  goalCardText: {
+    ...type.body,
+    lineHeight: 21,
+  },
+  goalCardMetric: {
+    ...type.caption,
+    marginTop: 2,
+    fontVariant: ['tabular-nums'],
+  },
+  goalChip: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.sm,
+    paddingVertical: 3,
+  },
+  goalChipText: {
+    ...type.caption,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   // ---- Week strip ----
   weekStrip: {
     marginBottom: space.lg,
-  },
-  weekLabel: {
-    ...type.caption,
-    fontWeight: '700',
-    letterSpacing: 1.2,
-    textTransform: 'uppercase',
-    color: GOLD,
-    marginBottom: space.md,
   },
   weekRow: {
     flexDirection: 'row',
@@ -1053,22 +1160,6 @@ const styles = StyleSheet.create({
     fontWeight: '400',
     letterSpacing: 0,
     lineHeight: 21,
-  },
-  goalRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.md,
-    marginTop: space.md,
-    paddingTop: space.md,
-  },
-  goalText: {
-    flex: 1,
-    fontSize: 13, // small meta — between caption (12) and label (14)
-  },
-  goalWeeks: {
-    fontSize: 13, // small meta — between caption (12) and label (14)
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
   },
   // ---- Recent sessions ----
   recentCard: {
