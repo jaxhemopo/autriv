@@ -81,8 +81,68 @@ const LABELS = {
 const labelFor = (t) =>
   t ? LABELS[t] || t.charAt(0).toUpperCase() + t.slice(1) : 'Session';
 
-// Only load-based sessions get weight × reps logging (mobility/rehab don't).
-const LOGGABLE_TYPES = ['strength', 'conditioning'];
+// ---- Per-exercise log variant ------------------------------------------------
+// New coach-chat cards carry an explicit ex.log_type
+// ('weight_reps' | 'distance_time' | 'time' | 'reps' | 'none'); legacy cards
+// don't, so we infer from name + prescription. Inference order matters:
+// none-keywords are checked first so "hip mobility walk" lands `none`, not
+// `distance_time`; and the name is tested before the prescription so the
+// movement itself wins over its dosing text.
+const LOG_TYPES = ['weight_reps', 'distance_time', 'time', 'reps', 'none'];
+
+// Non-loggable prep/recovery work: stretch, mobility, foam roll, activation,
+// breathing, warm-up-only drills, plus classic bodyweight mobility flows.
+const NONE_RE =
+  /stretch|mobilit|foam roll|activation|breathing|breath work|warm[- ]?up|\bprep\b|cool[- ]?down|cat[- ]?cow|child'?s pose|down(?:ward)?[- ]dog|\bpigeon\b|\bcobra\b|90\/90/i;
+// Distance-based conditioning: movement keywords or distance units.
+const DIST_RE =
+  /\b(?:runs?|jogs?|sprints?|rows?|ergs?|bikes?|cycl(?:e|es|ing)|ski|swims?|sleds?|carr(?:y|ies|ied)|farmer'?s?)\b|\bkm\b|\d\s*km\b|metre|meter|\bmiles?\b|\bpace\b|\d+\s*m\b/i;
+// Duration-based work: zones/intervals/holds or an explicit min/sec duration.
+const TIME_RE =
+  /\bz2\b|zone\s*2|\bamrap\b|\bemom\b|\bplanks?\b|\bholds?\b|for time|\d+(?:\.\d+)?\s*(?:min(?:ute)?s?|sec(?:ond)?s?|s)\b/i;
+// Load cues — their presence means weight × reps, not bodyweight reps.
+// (\bweight\b does not match inside "bodyweight".)
+const LOAD_RE =
+  /\d\s*(?:kg|lb)s?\b|\bkgs?\b|\blbs?\b|dumbbell|barbell|kettlebell|\bweight(?:ed)?\b/i;
+// Rep mentions: the word itself, or an N×M volume pattern.
+const REPS_RE = /\breps?\b|\d+\s*[x×]\s*\d+/i;
+// Staple loaded movements — a "Back Squat 5x5" with no explicit kg is still
+// weight × reps, not bodyweight reps…
+const LOADED_MOVE_RE =
+  /squat|deadlift|\brdl\b|bench|press|curl|clean|snatch|shrug|pull[- ]?down|\bfly(?:e|es|s)?\b|hip thrust|good morning|leg (?:extension|curl)|(?:calf|lateral|front) raise/i;
+// …unless the text says it's explicitly bodyweight.
+const BW_RE =
+  /body[- ]?weight|\bbw\b|push[- ]?ups?|pull[- ]?ups?|chin[- ]?ups?|\bdips?\b|\bburpees?\b|air squat/i;
+
+// One text (name OR prescription) against the categories, in spec order.
+// `combined` (name + prescription) supplies load context: a loaded "row" is
+// a strength pull (dumbbell/barbell row), not the erg.
+function inferFromText(text, combined) {
+  const t = String(text || '').toLowerCase();
+  if (!t.trim()) return null;
+  if (NONE_RE.test(t)) return 'none';
+  const distText = LOAD_RE.test(combined) ? t.replace(/\brows?\b/g, ' ') : t;
+  if (DIST_RE.test(distText)) return 'distance_time';
+  if (TIME_RE.test(t)) return 'time';
+  if (
+    REPS_RE.test(t) &&
+    !LOAD_RE.test(combined) &&
+    (BW_RE.test(combined) || !LOADED_MOVE_RE.test(combined))
+  ) {
+    return 'reps';
+  }
+  return null;
+}
+
+function resolveLogType(ex) {
+  const explicit =
+    typeof ex?.log_type === 'string' ? ex.log_type.trim().toLowerCase() : '';
+  if (LOG_TYPES.includes(explicit)) return explicit;
+  const name = typeof ex?.name === 'string' ? ex.name : '';
+  const presc = typeof ex?.prescription === 'string' ? ex.prescription : '';
+  const combined = `${name}\n${presc}`.toLowerCase();
+  return inferFromText(name, combined) || inferFromText(presc, combined) || 'weight_reps';
+}
 
 // Prescription lines are "Label: value" (Setup / Volume / Execution / Rest).
 const PRESC_LINE_RE = /^\s*([A-Za-z][A-Za-z /-]*?):\s*(.*)$/;
@@ -148,21 +208,26 @@ function PrescriptionBlock({ text }) {
 // ---- Exercise row -------------------------------------------------------------
 // Numbered, hairline-separated. Name on its own line with a Demo chip when a
 // video exists (long-press the row keeps the "Wrong video?" flag). Prescription
-// renders structured below; strength/conditioning cards get a weight × reps
-// log row that persists into the card's exercises jsonb.
-function ExerciseRow({ ex, index, showLog, onLog, onFlagDemo }) {
+// renders structured below; the log row variant comes from resolveLogType —
+// weight × reps, distance + time, mm:ss, reps, or a ghost "Mark done" check
+// for non-loggable work — and persists into the card's exercises jsonb.
+function ExerciseRow({ ex, index, onLog, onFlagDemo }) {
   const name = typeof ex?.name === 'string' ? ex.name : 'Exercise';
   const hasVideo = typeof ex?.video_link === 'string' && ex.video_link.length > 0;
   const prescription = typeof ex?.prescription === 'string' ? ex.prescription : null;
+  const logType = resolveLogType(ex);
 
-  // Shape-tolerant prefill: the agent writes {top_weight, reps}; older rows
-  // (and the web tester) may have {weight, reps}.
+  // Shape-tolerant prefill: the agent now writes typed shapes ({top_weight,
+  // reps} | {distance, duration} | {duration} | {reps} | {done}); older rows
+  // (and the web tester) may have {weight, reps}. Strings render as-is.
   const logged = ex?.logged && typeof ex.logged === 'object' ? ex.logged : {};
-  const initWeight = logged.top_weight ?? logged.weight ?? '';
-  const initReps = logged.reps ?? '';
+  const str = (v) => (v == null || v === '' ? '' : String(v));
 
-  const [weight, setWeight] = useState(initWeight === '' || initWeight == null ? '' : String(initWeight));
-  const [reps, setReps] = useState(initReps === '' || initReps == null ? '' : String(initReps));
+  const [weight, setWeight] = useState(str(logged.top_weight ?? logged.weight));
+  const [reps, setReps] = useState(str(logged.reps));
+  const [distance, setDistance] = useState(str(logged.distance));
+  const [duration, setDuration] = useState(str(logged.duration));
+  const [done, setDone] = useState(logged.done === true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const savedTimer = useRef(null);
@@ -174,15 +239,61 @@ function ExerciseRow({ ex, index, showLog, onLog, onFlagDemo }) {
     [],
   );
 
+  // Number|null for numeric fields — empty stays null, never 0.
+  const toNum = (s) => {
+    const t = String(s ?? '').trim();
+    if (!t) return null;
+    const n = Number(t);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  // Write shape per variant (mirrors the coach-chat contract).
+  const buildLogged = () => {
+    switch (logType) {
+      case 'distance_time':
+        return { distance: distance.trim(), duration: duration.trim() };
+      case 'time':
+        return { duration: duration.trim() };
+      case 'reps':
+        return { reps: toNum(reps) };
+      case 'none':
+        return { done: !done };
+      default:
+        return { top_weight: toNum(weight), reps: toNum(reps) };
+    }
+  };
+
+  // Log stays disabled until the variant has at least one filled field
+  // (none-type is always actionable).
+  const canSave = (() => {
+    switch (logType) {
+      case 'distance_time':
+        return distance.trim().length > 0 || duration.trim().length > 0;
+      case 'time':
+        return duration.trim().length > 0;
+      case 'reps':
+        return reps.trim().length > 0;
+      case 'none':
+        return true;
+      default:
+        return weight.trim().length > 0 || reps.trim().length > 0;
+    }
+  })();
+
   const save = async () => {
-    if (saving) return;
+    if (saving || !canSave) return;
     hapticLight();
     setSaving(true);
     try {
-      await onLog(weight, reps);
-      setSaved(true);
-      if (savedTimer.current) clearTimeout(savedTimer.current);
-      savedTimer.current = setTimeout(() => setSaved(false), 1500);
+      const body = buildLogged();
+      await onLog(body);
+      if (logType === 'none') {
+        setDone(body.done === true);
+      } else {
+        setSaved(true);
+        if (savedTimer.current) clearTimeout(savedTimer.current);
+        savedTimer.current = setTimeout(() => setSaved(false), 1500);
+      }
     } catch (err) {
       console.warn('[CoachScreen] log exercise failed:', err?.message || err);
     } finally {
@@ -217,26 +328,90 @@ function ExerciseRow({ ex, index, showLog, onLog, onFlagDemo }) {
         )}
       </TouchableOpacity>
       {prescription ? <PrescriptionBlock text={prescription} /> : null}
-      {showLog && (
+      {logType === 'none' ? (
         <View style={styles.logRow}>
-          <TextInput
-            style={styles.logIn}
-            value={weight}
-            onChangeText={setWeight}
-            placeholder="weight"
-            placeholderTextColor={P.muted}
-            keyboardType="decimal-pad"
-          />
-          <Text style={styles.logX}>×</Text>
-          <TextInput
-            style={styles.logIn}
-            value={reps}
-            onChangeText={setReps}
-            placeholder="reps"
-            placeholderTextColor={P.muted}
-            keyboardType="number-pad"
-          />
-          <TouchableOpacity style={styles.logSave} onPress={save} disabled={saving}>
+          <TouchableOpacity
+            style={[styles.markDoneBtn, done && styles.markDoneBtnDone]}
+            onPress={save}
+            disabled={saving}
+            accessibilityRole="button"
+            accessibilityState={{ selected: done }}
+          >
+            {saving ? (
+              <ActivityIndicator size="small" color={P.gold} />
+            ) : (
+              <Text style={[styles.markDoneText, done && styles.markDoneTextDone]}>
+                {done ? '✓ Done' : 'Mark done'}
+              </Text>
+            )}
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <View style={styles.logRow}>
+          {logType === 'weight_reps' && (
+            <>
+              <TextInput
+                style={styles.logIn}
+                value={weight}
+                onChangeText={setWeight}
+                placeholder="weight"
+                placeholderTextColor={P.muted}
+                keyboardType="decimal-pad"
+              />
+              <Text style={styles.logX}>×</Text>
+              <TextInput
+                style={styles.logIn}
+                value={reps}
+                onChangeText={setReps}
+                placeholder="reps"
+                placeholderTextColor={P.muted}
+                keyboardType="number-pad"
+              />
+            </>
+          )}
+          {logType === 'distance_time' && (
+            <>
+              <TextInput
+                style={styles.logIn}
+                value={distance}
+                onChangeText={setDistance}
+                placeholder="km"
+                placeholderTextColor={P.muted}
+                keyboardType="decimal-pad"
+              />
+              <TextInput
+                style={[styles.logIn, styles.logInTime]}
+                value={duration}
+                onChangeText={setDuration}
+                placeholder="mm:ss"
+                placeholderTextColor={P.muted}
+              />
+            </>
+          )}
+          {logType === 'time' && (
+            <TextInput
+              style={[styles.logIn, styles.logInTime]}
+              value={duration}
+              onChangeText={setDuration}
+              placeholder="mm:ss"
+              placeholderTextColor={P.muted}
+            />
+          )}
+          {logType === 'reps' && (
+            <TextInput
+              style={styles.logIn}
+              value={reps}
+              onChangeText={setReps}
+              placeholder="reps"
+              placeholderTextColor={P.muted}
+              keyboardType="number-pad"
+            />
+          )}
+          <TouchableOpacity
+            style={[styles.logSave, !canSave && styles.logSaveDisabled]}
+            onPress={save}
+            disabled={saving || !canSave}
+          >
             {saving ? (
               <ActivityIndicator size="small" color={P.gold} />
             ) : (
@@ -258,7 +433,6 @@ function ExerciseRow({ ex, index, showLog, onLog, onFlagDemo }) {
 function CardView({ card, updating, onHide, onLog, onFinish, onFlagDemo }) {
   const type = typeof card.workout_type === 'string' ? card.workout_type : null;
   const exercises = Array.isArray(card.exercises) ? card.exercises : [];
-  const loggable = LOGGABLE_TYPES.includes((type || '').toLowerCase());
   const isDone = /done|complete/i.test(card.status || '');
 
   return (
@@ -312,8 +486,7 @@ function CardView({ card, updating, onHide, onLog, onFinish, onFlagDemo }) {
                 key={`${typeof ex.name === 'string' ? ex.name : 'ex'}-${i}`}
                 ex={ex}
                 index={i}
-                showLog={loggable}
-                onLog={(w, r) => onLog(card, i, w, r)}
+                onLog={(logged) => onLog(card, i, logged)}
                 onFlagDemo={onFlagDemo}
               />
             ) : null,
@@ -747,16 +920,14 @@ export default function CoachScreen({ navigation, route }) {
   };
 
   // ── Per-exercise logging (mirrors coach-web-tester/lib/coach.ts logExercise) ──
-  // Map the card's exercises jsonb with the logged set at that index, write it
-  // back, and update local state optimistically so the ✓ is instant.
-  const logExercise = async (card, index, weightStr, repsStr) => {
+  // Map the card's exercises jsonb with the typed logged shape at that index
+  // ({top_weight, reps} | {distance, duration} | {duration} | {reps} | {done};
+  // ExerciseRow builds it per log variant), write it back, and update local
+  // state optimistically so the ✓ is instant.
+  const logExercise = async (card, index, logged) => {
     if (!card?.id) return;
-    const num = (s) => {
-      const n = Number(String(s ?? '').trim());
-      return Number.isFinite(n) ? n : null;
-    };
     const exercises = (Array.isArray(card.exercises) ? card.exercises : []).map((e, i) =>
-      i === index ? { ...e, logged: { top_weight: num(weightStr), reps: num(repsStr) } } : e,
+      i === index ? { ...e, logged } : e,
     );
     setCards((cs) => cs.map((c) => (c.id === card.id ? { ...c, exercises } : c)));
     const { error } = await supabase
@@ -1414,6 +1585,37 @@ const styles = StyleSheet.create({
     color: P.gold,
     fontSize: 13,
     fontWeight: '600',
+  },
+  logSaveDisabled: {
+    opacity: 0.5,
+  },
+  logInTime: {
+    width: 86,
+  },
+  // Ghost "Mark done" check for none-type work; gold ✓ state when toggled.
+  markDoneBtn: {
+    alignSelf: 'flex-start',
+    minWidth: 96,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: P.border,
+    backgroundColor: 'transparent',
+  },
+  markDoneBtnDone: {
+    borderColor: 'rgba(212,175,55,0.45)',
+    backgroundColor: 'rgba(212,175,55,0.08)',
+  },
+  markDoneText: {
+    color: P.muted,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  markDoneTextDone: {
+    color: P.gold,
   },
   // ---- Morning Pre-Flight ----
   pfCard: {
