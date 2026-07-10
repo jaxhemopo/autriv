@@ -1,0 +1,733 @@
+// Pure helpers for the onboarding-plan edge function (blocking plan generator).
+//
+// Same convention as onboarding-intake/pure.ts / memory-maintenance/pure.ts:
+// the unit-testable parts of the function's own logic — input validation,
+// prompt builders, model-output parsers with hallucination guards, the
+// week/split clamps, and the deterministic fallback plan. The I/O wiring
+// (HTTP, model calls, Supabase writes) lives in ./index.ts.
+//
+// Only pure imports (decision_parse is a zero-I/O module). Safe to run with
+// `deno test --no-config supabase/functions/onboarding-plan/pure.test.ts`.
+
+import { safeParseDecision } from "../_shared/decision_parse.ts";
+
+// ── Constants (single source of truth, regression-pinned by tests) ───────────
+
+export const PLAN_TEXT_MAX = 2000;         // defensive input ceiling per free-text field
+export const PLAN_MIN_WEEKS = 4;
+export const PLAN_MAX_WEEKS = 16;
+export const PLAN_DEFAULT_WEEKS = 8;
+export const DEFAULT_TRAINING_DAYS = 3;    // when training_days_per_week is null
+export const MIN_TRAINING_DAYS = 1;
+export const MAX_TRAINING_DAYS = 7;
+export const GOAL_TEXT_MAX = 300;
+export const GOAL_METRIC_MAX = 100;
+export const GOAL_TARGET_MAX = 100;
+export const RATIONALE_MAX = 400;          // agent_program_state.coach_rationale ceiling (spec)
+export const PHASE_NAME_MAX = 80;
+export const BLOCK_INTENT_MAX = 200;
+export const SPLIT_SLOT_MAX = 40;
+export const CARD_TITLE_MAX = 120;
+export const CARD_NOTE_MAX = 400;
+export const CARD_EXERCISE_NAME_MAX = 120;
+export const CARD_PRESCRIPTION_MAX = 600;
+export const CARD_MAX_EXERCISES = 12;
+export const FALLBACK_GOAL_TEXT = "Get consistently stronger and fitter";
+export const FALLBACK_SPLIT_SLOT = "full-body";
+
+const WEEK_MS = 604800000;
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export type GoalArchetype = "event" | "target" | "timeframe" | "open";
+export const GOAL_ARCHETYPES: readonly GoalArchetype[] = ["event", "target", "timeframe", "open"];
+
+export interface GoalResult {
+  archetype: GoalArchetype;
+  goal_text: string;
+  metric: string | null;
+  target_value: string | null;
+  deadline: string | null; // YYYY-MM-DD, strictly in the future, or null
+}
+
+export type WeaknessKind = "niggle" | "focus" | "none";
+
+export interface WeaknessResult {
+  kind: WeaknessKind;
+  body_part: string | null;   // required (non-empty) for kind='niggle'
+  description: string | null; // niggle detail; caller falls back to raw weaknessText
+  focus_text: string | null;  // required (non-empty) for kind='focus'
+}
+
+export interface PlanPhase {
+  phase_index: number;  // 1-based (matches the 20260623 migration comment + existing prod rows), re-indexed deterministically
+  phase_name: string;
+  block_intent: string;
+  weeks?: number;
+}
+
+export interface TodayCardExercise {
+  name: string;
+  prescription: string;
+}
+
+export interface TodayCard {
+  type: string;
+  title: string;
+  coach_note: string;
+  exercises: TodayCardExercise[];
+}
+
+export interface ParsedPlan {
+  program_length_weeks: unknown;  // raw — clamped by clampWeeks
+  phases: PlanPhase[];
+  split: unknown;                 // raw — forced by forceSplitLength
+  coach_rationale: string;
+  today_card: TodayCard | null;
+}
+
+export interface FallbackPlan {
+  program_length_weeks: number;
+  phases: PlanPhase[];
+  split: string[];
+  coach_rationale: string;
+}
+
+export type ParseEnvelope<T> =
+  | { ok: true; result: T }
+  | { ok: false; error: string };
+
+// ── UUID / body validation (onboarding-intake/pure.ts convention) ────────────
+
+/** Strict UUID validation: 8-4-4-4-12 hex digits. */
+export function isValidUUID(s: unknown): boolean {
+  if (typeof s !== "string") return false;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s.trim());
+}
+
+/**
+ * Validate the invoke body. Returns an error string on the first validation
+ * failure, or null if the body is well-formed enough to proceed.
+ * All three text fields are optional (goal falls back to profile.goal).
+ */
+export function validatePlanBody(body: unknown): string | null {
+  if (body === null || body === undefined) return "body must not be null";
+  if (typeof body !== "object" || Array.isArray(body)) return "body must be an object";
+  const b = body as Record<string, unknown>;
+
+  const userId = typeof b.user_id === "string" ? b.user_id.trim() : "";
+  if (!userId) return "missing user_id";
+  if (!isValidUUID(userId)) return "user_id must be a UUID";
+
+  for (const key of ["eventText", "weaknessText", "freeText"] as const) {
+    if (b[key] !== undefined && b[key] !== null && typeof b[key] !== "string") {
+      return `${key} must be a string`;
+    }
+  }
+  return null;
+}
+
+/** Normalise a free-text field: trim, collapse blank-line runs, hard-cap. */
+export function normalizePlanText(t: unknown): string {
+  if (typeof t !== "string") return "";
+  const collapsed = t.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return collapsed.slice(0, PLAN_TEXT_MAX);
+}
+
+// ── dry-run resolution (memory-maintenance/pure.ts convention) ───────────────
+
+/** Body flag wins; URL param `dry_run=1|true` second; default false. */
+export function resolveDryRun(body: unknown, urlDryRun: string | null): boolean {
+  if (body === true) return true;
+  if (urlDryRun === "1" || urlDryRun === "true") return true;
+  return false;
+}
+
+/** Extract the URL dry_run param. Null when absent or the URL is garbage. */
+export function getUrlDryRun(reqUrl: string): string | null {
+  try {
+    return new URL(reqUrl).searchParams.get("dry_run");
+  } catch {
+    return null;
+  }
+}
+
+// ── Date helpers ──────────────────────────────────────────────────────────────
+
+/**
+ * Normalise a model-emitted deadline. Valid ⇢ the YYYY-MM-DD string; anything
+ * else (bad type, bad format, unparseable, today-or-past) ⇢ null. The
+ * future-only rule is the hallucination guard: a model that "resolves" a
+ * relative date into the past produces a null deadline, never a bogus one.
+ */
+export function normalizeDeadline(value: unknown, todayIso: string): string | null {
+  if (typeof value !== "string") return null;
+  const s = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const t = Date.parse(s);
+  if (Number.isNaN(t)) return null;
+  const today = todayIso.slice(0, 10);
+  if (s <= today) return null; // must be strictly in the future
+  return s;
+}
+
+/** Whole weeks from today to deadline (rounded). Null when not computable. */
+export function weeksUntil(deadline: string | null, todayIso: string): number | null {
+  if (!deadline) return null;
+  const ms = Date.parse(deadline) - Date.parse(todayIso.slice(0, 10));
+  if (Number.isNaN(ms)) return null;
+  return Math.round(ms / WEEK_MS);
+}
+
+// ── Guardrail: clampWeeks ─────────────────────────────────────────────────────
+
+/**
+ * Program length in weeks, always 4..16.
+ *   - model gave a finite number → rounded + clamped
+ *   - else, a deadline exists → weeks-to-deadline, clamped
+ *   - else → PLAN_DEFAULT_WEEKS (8)
+ */
+export function clampWeeks(
+  n: unknown,
+  deadline: string | null,
+  todayIso: string,
+): number {
+  const clamp = (x: number) =>
+    Math.min(PLAN_MAX_WEEKS, Math.max(PLAN_MIN_WEEKS, Math.round(x)));
+
+  if (typeof n === "number" && Number.isFinite(n)) return clamp(n);
+
+  const w = weeksUntil(deadline, todayIso);
+  if (w !== null) return clamp(w);
+
+  return PLAN_DEFAULT_WEEKS;
+}
+
+// ── Guardrail: forceSplitLength ───────────────────────────────────────────────
+
+/** Clamp the training-days count to 1..7 int; null/garbage → DEFAULT_TRAINING_DAYS. */
+export function normalizeDays(days: unknown): number {
+  // null/undefined/'' Number-coerce to 0/NaN — but the intent is "not set",
+  // which must land on the default (3/week), not the 1-day floor.
+  if (days === null || days === undefined) return DEFAULT_TRAINING_DAYS;
+  if (typeof days === "string" && days.trim() === "") return DEFAULT_TRAINING_DAYS;
+  const n = typeof days === "number" ? days : Number(days);
+  if (!Number.isFinite(n)) return DEFAULT_TRAINING_DAYS;
+  const i = Math.trunc(n);
+  if (i < MIN_TRAINING_DAYS) return MIN_TRAINING_DAYS;
+  if (i > MAX_TRAINING_DAYS) return MAX_TRAINING_DAYS;
+  return i;
+}
+
+/**
+ * Force the split array to EXACTLY `days` entries: keep valid string slots
+ * (trimmed, capped), truncate overshoot, pad shortfall with 'full-body'.
+ * Non-array / garbage input ⇒ all-'full-body' split of the right length.
+ */
+export function forceSplitLength(split: unknown, days: number): string[] {
+  const d = normalizeDays(days);
+  const out: string[] = [];
+  if (Array.isArray(split)) {
+    for (const v of split) {
+      if (out.length >= d) break;
+      if (typeof v !== "string") continue;
+      const s = v.trim().slice(0, SPLIT_SLOT_MAX).trim();
+      if (s) out.push(s);
+    }
+  }
+  while (out.length < d) out.push(FALLBACK_SPLIT_SLOT);
+  return out;
+}
+
+// ── Guardrail: deterministic fallback plan ────────────────────────────────────
+
+// Template split by days/week. 'mobility' takes the last slot when a weakness
+// or niggle was captured and there are at least 3 training days (never trades
+// a strength day away on a 1–2 day schedule).
+export function fallbackSplit(days: number, hasWeakness: boolean): string[] {
+  const d = normalizeDays(days);
+  const templates: Record<number, string[]> = {
+    1: ["full-body"],
+    2: ["full-body", "full-body"],
+    3: ["full-body", "full-body", "full-body"],
+    4: ["upper", "lower", "upper", "lower"],
+    5: ["upper", "lower", "push", "pull", "legs"],
+    6: ["push", "pull", "legs", "push", "pull", "legs"],
+    7: ["push", "pull", "legs", "upper", "lower", "conditioning", "recovery"],
+  };
+  const split = [...templates[d]];
+  if (hasWeakness && d >= 3) split[split.length - 1] = "mobility";
+  return split;
+}
+
+/** Distribute total weeks over a Base/Build/Peak arc (each phase ≥ 1 week). */
+export function fallbackPhaseWeeks(weeks: number): { base: number; build: number; peak: number } {
+  const w = Math.min(PLAN_MAX_WEEKS, Math.max(PLAN_MIN_WEEKS, Math.round(weeks)));
+  const peak = Math.max(1, Math.floor(w / 4));
+  const build = Math.max(1, Math.floor((w - peak) / 2));
+  const base = w - build - peak;
+  return { base, build, peak };
+}
+
+/**
+ * Deterministic skeleton for when the pro model fails or returns invalid JSON.
+ * plan_exists must still land true — the athlete always gets a plan.
+ * No today_card in the fallback (Today's 'Build' state covers it).
+ */
+export function buildFallbackPlan(
+  days: number,
+  weeks: number,
+  hasWeakness: boolean,
+): FallbackPlan {
+  const d = normalizeDays(days);
+  const { base, build, peak } = fallbackPhaseWeeks(weeks);
+  const total = base + build + peak;
+
+  const phases: PlanPhase[] = [
+    {
+      phase_index: 1,
+      phase_name: "Base",
+      block_intent: "Build movement quality, work capacity and consistent training rhythm.",
+      weeks: base,
+    },
+    {
+      phase_index: 2,
+      phase_name: "Build",
+      block_intent: "Progressively add load and volume on the main patterns.",
+      weeks: build,
+    },
+    {
+      phase_index: 3,
+      phase_name: "Peak",
+      block_intent: "Sharpen intensity and consolidate the block's gains.",
+      weeks: peak,
+    },
+  ];
+
+  const rationale =
+    (`A ${total}-week Base/Build/Peak arc at ${d} day${d === 1 ? "" : "s"}/week. ` +
+      `Start simple, earn intensity, then sharpen.` +
+      (hasWeakness && d >= 3 ? " One slot each week is reserved for mobility/prehab." : ""))
+      .slice(0, RATIONALE_MAX);
+
+  return {
+    program_length_weeks: total,
+    phases,
+    split: fallbackSplit(d, hasWeakness),
+    coach_rationale: rationale,
+  };
+}
+
+// ── Fence stripping (intake.ts convention) ────────────────────────────────────
+
+export function stripJsonFences(raw: string): string {
+  let cleaned = raw.trim();
+  const fenceOpen = cleaned.match(/^```(?:json)?\s*\n/);
+  const fenceClose = cleaned.match(/\n```\s*$/);
+  if (fenceOpen) cleaned = cleaned.slice(fenceOpen[0].length);
+  if (fenceClose) cleaned = cleaned.slice(0, cleaned.length - fenceClose[0].length);
+  return cleaned.trim();
+}
+
+function parseJsonObject(raw: unknown): ParseEnvelope<Record<string, unknown>> {
+  if (typeof raw !== "string" || raw.trim() === "") {
+    return { ok: false, error: "empty or non-string model response" };
+  }
+  const parse = safeParseDecision<unknown>(stripJsonFences(raw));
+  if (!parse.ok) return { ok: false, error: `JSON parse failed: ${parse.error}` };
+  const obj = parse.decision;
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { ok: false, error: "response is not a JSON object" };
+  }
+  return { ok: true, result: obj as Record<string, unknown> };
+}
+
+function capString(v: unknown, max: number): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim().slice(0, max).trim();
+  return s === "" ? null : s;
+}
+
+// ── Goal extraction: prompt + parser + fallback ───────────────────────────────
+
+export function buildGoalPrompt(input: {
+  eventText: string;
+  freeText: string;
+  profileGoal: string;
+  todayIso: string;
+}): { system: string; user: string } {
+  const system =
+    `You extract ONE structured training goal from what an athlete wrote during onboarding.
+You write NOTHING from your own knowledge. If a fact is not in the athlete's text, leave the field null. NEVER invent a deadline, metric or target the athlete did not state.
+
+OUTPUT — respond with ONLY a JSON object (no prose, no markdown fence) with these exact keys:
+
+  archetype: "event" | "target" | "timeframe" | "open"
+      event     — a dated occasion drives the goal (race, competition, season start, wedding, holiday). Requires a resolvable deadline.
+      target    — a measurable number drives the goal (bodyweight, a lift, a time) with no fixed calendar date.
+      timeframe — a rough time window ("in about 3 months", "by summer") without a specific dated event.
+      open      — anything else, including "just get fitter".
+
+  goal_text: string
+      The goal in ONE short sentence (≤ ${GOAL_TEXT_MAX} chars), in the athlete's own terms.
+
+  metric: string | null
+      What is measured ("bodyweight_kg", "5k_time", "back_squat_1rm"). Null when nothing measurable was stated.
+
+  target_value: string | null
+      The stated target ("80", "sub-20:00", "140kg"). Null when not stated.
+
+  deadline: string | null
+      The date the goal points at, resolved to YYYY-MM-DD using today's date (given below) for relative phrases ("in 10 weeks", "mid-September"). Null when no date was stated. Never a past date.
+
+HARD RULES:
+- Output is JSON only. No prose.
+- Do not infer health, body composition or motivations the athlete didn't share.
+- If the text is empty or carries no goal, use archetype "open" and the closest honest goal_text you can quote from the profile goal.`;
+
+  const user =
+    `Today's date: ${input.todayIso.slice(0, 10)}\n` +
+    `Profile goal (from onboarding pickers): """${input.profileGoal || "(none)"}"""\n` +
+    `Event / goal text the athlete typed: """${input.eventText || "(none)"}"""\n` +
+    `Anything else they typed: """${input.freeText || "(none)"}"""\n\n` +
+    `Respond with ONLY the JSON object described above.`;
+  return { system, user };
+}
+
+/**
+ * Parse + hard-guard the goal extraction.
+ *   - archetype must be one of the 4 → else 'open'
+ *   - deadline must be YYYY-MM-DD and strictly in the future → else null
+ *   - archetype 'event' with no surviving deadline downgrades to 'open'
+ *   - empty goal_text fails the parse (caller uses the deterministic fallback)
+ */
+export function parseGoalResponse(raw: unknown, todayIso: string): ParseEnvelope<GoalResult> {
+  const parsed = parseJsonObject(raw);
+  if (!parsed.ok) return parsed;
+  const o = parsed.result;
+
+  const goal_text = capString(o.goal_text, GOAL_TEXT_MAX);
+  if (!goal_text) return { ok: false, error: "goal_text missing or empty" };
+
+  let archetype: GoalArchetype = "open";
+  if (typeof o.archetype === "string" && (GOAL_ARCHETYPES as readonly string[]).includes(o.archetype)) {
+    archetype = o.archetype as GoalArchetype;
+  }
+
+  const deadline = normalizeDeadline(o.deadline, todayIso);
+  if (archetype === "event" && deadline === null) archetype = "open";
+
+  return {
+    ok: true,
+    result: {
+      archetype,
+      goal_text,
+      metric: capString(o.metric, GOAL_METRIC_MAX),
+      target_value: capString(
+        typeof o.target_value === "number" ? String(o.target_value) : o.target_value,
+        GOAL_TARGET_MAX,
+      ),
+      deadline,
+    },
+  };
+}
+
+/** Deterministic goal when the flash-lite call fails entirely. */
+export function fallbackGoal(profileGoal: unknown): GoalResult {
+  const fromProfile = capString(profileGoal, GOAL_TEXT_MAX);
+  return {
+    archetype: "open",
+    goal_text: fromProfile ?? FALLBACK_GOAL_TEXT,
+    metric: null,
+    target_value: null,
+    deadline: null,
+  };
+}
+
+// ── Weakness classification: prompt + parser ──────────────────────────────────
+
+export function buildWeaknessPrompt(weaknessText: string): { system: string; user: string } {
+  const system =
+    `You classify ONE short athlete note about a weakness, niggle or focus area.
+You write NOTHING from your own knowledge. If the note doesn't clearly fit, use kind "none". NEVER invent a body part the athlete did not name.
+
+OUTPUT — respond with ONLY a JSON object (no prose, no markdown fence) with these exact keys:
+
+  kind: "niggle" | "focus" | "none"
+      niggle — a body-part complaint that isn't a diagnosed injury ("cranky left knee", "tight lower back", "shoulder clicks overhead").
+      focus  — a training emphasis they want prioritised ("weak posterior chain", "want bigger arms", "core is my weak point").
+      none   — chit-chat, deferrals, or nothing classifiable.
+
+  body_part: string | null
+      For kind "niggle": the body part they named, with side when stated ("left knee", "lower back"). Null otherwise. REQUIRED for a niggle — if no body part was named, use kind "focus" or "none" instead.
+
+  description: string | null
+      For kind "niggle": their complaint in one sentence. Null otherwise.
+
+  focus_text: string | null
+      For kind "focus": the emphasis as ONE short goal-shaped sentence ("Build a stronger posterior chain"). Null otherwise. REQUIRED for a focus.
+
+HARD RULES:
+- Output is JSON only. No prose.
+- Do not diagnose. Do not infer severity. Do not add body parts or emphases that weren't stated.`;
+
+  const user =
+    `Athlete note:\n"""${weaknessText}"""\n\n` +
+    `Respond with ONLY the JSON object described above.`;
+  return { system, user };
+}
+
+/**
+ * Parse + hard-guard the weakness classification.
+ *   - kind must be niggle|focus|none → else 'none'
+ *   - niggle without a body_part → 'none' (never invent a ledger row)
+ *   - focus without focus_text → 'none'
+ */
+export function parseWeaknessResponse(raw: unknown): ParseEnvelope<WeaknessResult> {
+  const parsed = parseJsonObject(raw);
+  if (!parsed.ok) return parsed;
+  const o = parsed.result;
+
+  let kind: WeaknessKind = "none";
+  if (o.kind === "niggle" || o.kind === "focus" || o.kind === "none") kind = o.kind;
+
+  const body_part = capString(o.body_part, 200);
+  const description = capString(o.description, 500);
+  const focus_text = capString(o.focus_text, GOAL_TEXT_MAX);
+
+  if (kind === "niggle" && !body_part) kind = "none";
+  if (kind === "focus" && !focus_text) kind = "none";
+
+  if (kind === "none") {
+    return { ok: true, result: { kind: "none", body_part: null, description: null, focus_text: null } };
+  }
+  if (kind === "niggle") {
+    return { ok: true, result: { kind, body_part, description, focus_text: null } };
+  }
+  return { ok: true, result: { kind, body_part: null, description: null, focus_text } };
+}
+
+// ── Plan generation: prompt + parser ──────────────────────────────────────────
+
+export interface PlanPromptInput {
+  todayIso: string;
+  goal: GoalResult;
+  level: string | null;
+  equipment: string | null;
+  days: number;
+  sessionMinutes: number | null;
+  injuries: { body_part: string; description: string; severity: string }[];
+  safetyHints: { body_part: string; banned_keywords: string[] }[];
+  memories: { category: string; content: string }[];
+  weaknessNote: string | null; // niggle/focus summary, or null
+}
+
+export function buildPlanPrompt(input: PlanPromptInput): { system: string; user: string } {
+  const system =
+    `You are a strength & conditioning coach designing a macro training plan for one athlete. Use ONLY the athlete facts given; invent nothing about the athlete.
+
+OUTPUT — respond with ONLY a JSON object (no prose, no markdown fence) with these exact keys:
+
+  program_length_weeks: integer
+      Total plan length, ${PLAN_MIN_WEEKS}..${PLAN_MAX_WEEKS}. When a goal deadline exists, fit the runway to it.
+
+  phases: array of { phase_index: integer (1-based), phase_name: string, block_intent: string }
+      2–4 phases forming a sensible arc toward the goal (e.g. Base → Build → Peak). block_intent is one sentence: the qualitative job of that block.
+
+  split: array of strings, EXACTLY ${input.days} entries
+      The weekly focus skeleton, one entry per training day, in order. Vocabulary: "upper", "lower", "full-body", "push", "pull", "legs", "conditioning", "mobility", "recovery". ${input.weaknessNote ? "Include one mobility/prehab slot for the flagged weakness." : ""}
+      Never stack the same heavy lower-body focus on consecutive slots.
+
+  coach_rationale: string, ≤ ${RATIONALE_MAX} characters
+      Why this plan, in the coach's voice, referencing the goal.
+
+  today_card: { type: string, title: string, coach_note: string, exercises: array of { name: string, prescription: string } }
+      The athlete's FIRST session, consistent with split[0], their level and their equipment. 4–7 exercises. NEVER program any exercise containing a banned keyword listed below. Each prescription uses this exact multiline format:
+        Setup: <equipment / position>
+        Volume: <sets x reps or time>
+        Execution: <key cue>
+        Rest: <rest between sets>
+
+HARD RULES:
+- Output is JSON only. No prose outside the JSON.
+- Respect the banned keywords absolutely — they come from active severe injuries.
+- Respect equipment access: never program gear the athlete doesn't have.
+- Keep the first session appropriate for the athlete's level; do not test maxes on day one.`;
+
+  const injuries = input.injuries.length
+    ? input.injuries.map((i) => `- [${i.severity}] ${i.body_part}: ${i.description}`).join("\n")
+    : "(none)";
+  const hints = input.safetyHints.length
+    ? input.safetyHints.map((h) => `- ${h.body_part}: banned keywords → ${h.banned_keywords.join(", ")}`).join("\n")
+    : "(none)";
+  const memories = input.memories.length
+    ? input.memories.map((m) => `- (${m.category}) ${m.content}`).join("\n")
+    : "(none)";
+
+  const user =
+    `Today's date: ${input.todayIso.slice(0, 10)}\n\n` +
+    `GOAL\n` +
+    `- text: ${input.goal.goal_text}\n` +
+    `- archetype: ${input.goal.archetype}\n` +
+    `- metric: ${input.goal.metric ?? "(none)"}\n` +
+    `- target: ${input.goal.target_value ?? "(none)"}\n` +
+    `- deadline: ${input.goal.deadline ?? "(none)"}\n\n` +
+    `ATHLETE\n` +
+    `- level: ${input.level ?? "unknown"}\n` +
+    `- equipment: ${input.equipment ?? "unknown"}\n` +
+    `- training days per week: ${input.days}\n` +
+    `- session minutes: ${input.sessionMinutes ?? "unknown"}\n` +
+    `- flagged weakness/niggle: ${input.weaknessNote ?? "(none)"}\n\n` +
+    `ACTIVE INJURIES\n${injuries}\n\n` +
+    `BANNED EXERCISE KEYWORDS (severe injuries — absolute)\n${hints}\n\n` +
+    `COACH MEMORIES\n${memories}\n\n` +
+    `Respond with ONLY the JSON object described above.`;
+  return { system, user };
+}
+
+/** Validate + normalise the today_card shape. Invalid ⇒ null (never fails the plan). */
+export function validateTodayCard(value: unknown): TodayCard | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  const title = capString(v.title, CARD_TITLE_MAX);
+  if (!title) return null;
+
+  const exercises: TodayCardExercise[] = [];
+  if (Array.isArray(v.exercises)) {
+    for (const e of v.exercises) {
+      if (exercises.length >= CARD_MAX_EXERCISES) break;
+      if (!e || typeof e !== "object" || Array.isArray(e)) continue;
+      const ee = e as Record<string, unknown>;
+      const name = capString(ee.name, CARD_EXERCISE_NAME_MAX);
+      if (!name) continue;
+      const prescription = capString(ee.prescription, CARD_PRESCRIPTION_MAX) ?? "";
+      exercises.push({ name, prescription });
+    }
+  }
+  if (exercises.length === 0) return null;
+
+  return {
+    type: capString(v.type, 40) ?? "strength",
+    title,
+    coach_note: capString(v.coach_note, CARD_NOTE_MAX) ?? "",
+    exercises,
+  };
+}
+
+/**
+ * Parse the pro-model plan. Fails (⇒ deterministic fallback) when the JSON is
+ * bad or there isn't at least one valid phase. today_card is best-effort:
+ * an invalid card nulls out without failing the plan.
+ * Phases are re-indexed 0-based deterministically — the model's own
+ * phase_index values are ignored (hallucination guard).
+ */
+export function parsePlanResponse(raw: unknown): ParseEnvelope<ParsedPlan> {
+  const parsed = parseJsonObject(raw);
+  if (!parsed.ok) return parsed;
+  const o = parsed.result;
+
+  const phases: PlanPhase[] = [];
+  if (Array.isArray(o.phases)) {
+    for (const p of o.phases) {
+      if (phases.length >= 6) break;
+      if (!p || typeof p !== "object" || Array.isArray(p)) continue;
+      const pp = p as Record<string, unknown>;
+      const phase_name = capString(pp.phase_name, PHASE_NAME_MAX);
+      if (!phase_name) continue;
+      phases.push({
+        phase_index: phases.length + 1, // deterministic 1-based re-index
+        phase_name,
+        block_intent: capString(pp.block_intent, BLOCK_INTENT_MAX) ?? "",
+      });
+    }
+  }
+  if (phases.length === 0) return { ok: false, error: "no valid phases in plan response" };
+
+  return {
+    ok: true,
+    result: {
+      program_length_weeks: o.program_length_weeks,
+      phases,
+      split: o.split,
+      coach_rationale: capString(o.coach_rationale, RATIONALE_MAX) ?? "",
+      today_card: validateTodayCard(o.today_card),
+    },
+  };
+}
+
+// ── Card safety belt: strip violating exercises before saveCardWithSafety ─────
+
+/**
+ * Remove exercises named in the violation list (the "belt";
+ * saveCardWithSafety re-checks as the "braces"). Case-insensitive on name.
+ */
+export function stripViolatingExercises(
+  exercises: TodayCardExercise[],
+  violations: { exercise: string }[],
+): { kept: TodayCardExercise[]; stripped: string[] } {
+  if (violations.length === 0) return { kept: [...exercises], stripped: [] };
+  const banned = new Set(violations.map((v) => v.exercise.toLowerCase().trim()));
+  const kept: TodayCardExercise[] = [];
+  const stripped: string[] = [];
+  for (const e of exercises) {
+    if (banned.has(e.name.toLowerCase().trim())) stripped.push(e.name);
+    else kept.push(e);
+  }
+  return { kept, stripped };
+}
+
+// ── agent_program_state insert row (column names pinned by tests) ─────────────
+
+export interface ProgramStatePlan {
+  program_length_weeks: number;
+  phases: PlanPhase[];
+  split: string[];
+  coach_rationale: string;
+}
+
+/**
+ * Build the agent_program_state insert row. Column names mirror
+ * supabase/migrations/20260623_agentic_coach_phase_a_program_state.sql.
+ * plan_exists is ALWAYS true — even the fallback skeleton is a real plan.
+ */
+export function buildProgramStateInsert(
+  userId: string,
+  plan: ProgramStatePlan,
+  deadline: string | null,
+  todayIso: string,
+): Record<string, unknown> {
+  const first = plan.phases[0] ?? null;
+  return {
+    user_id: userId,
+    status: "active",
+    plan_exists: true,
+    program_length_weeks: plan.program_length_weeks,
+    current_week: 1,
+    week_anchor_date: todayIso.slice(0, 10),
+    phase_index: 1,
+    phase_name: first?.phase_name ?? null,
+    block_intent: first?.block_intent ?? null,
+    target_date: deadline,
+    split: plan.split,
+    phases: plan.phases,
+    coach_rationale: plan.coach_rationale,
+  };
+}
+
+// ── onboarding_tags merge (read-merge-write, intake stash convention) ─────────
+
+/**
+ * Merge {goal_archetype} into the existing onboarding_tags jsonb. Non-object
+ * existing values (null, arrays, scalars from schema drift) are replaced by a
+ * fresh object — never throws, never loses other keys of a valid object.
+ */
+export function mergeOnboardingTags(
+  existing: unknown,
+  archetype: GoalArchetype,
+): Record<string, unknown> {
+  const base = existing && typeof existing === "object" && !Array.isArray(existing)
+    ? { ...(existing as Record<string, unknown>) }
+    : {};
+  base.goal_archetype = archetype;
+  return base;
+}
