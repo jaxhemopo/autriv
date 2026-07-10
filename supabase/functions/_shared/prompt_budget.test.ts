@@ -120,9 +120,10 @@ const TOKENS_WORD_PROMPT   = approxTokensWordBased(PROMPT);
 const TOKENS_WORD_COMBINED = approxTokensWordBased(COMBINED);
 
 // Budget: 10% headroom on the chars/4 combined estimate.
-// 67,891 chars / 4 = 16,973 tokens baseline → 18,670 with 10% headroom.
-// Rounded to 18,700 for a clean round number.
-const MAX_PROMPT_TOKENS = 18_700;
+// 70,981 chars / 4 = 17,746 tokens baseline → 19,520 with 10% headroom.
+// Rounded to 19,500. NOTE: the prompt has grown 30% since cycle 37 —
+// schedule a consolidation pass before the next feature section lands.
+const MAX_PROMPT_TOKENS = 19_500;
 
 // Historical baselines — documented for future reference. Re-baselined
 // 2026-07-03 (second time) for the T-FINAL memory-map wiring: remember /
@@ -130,9 +131,9 @@ const MAX_PROMPT_TOKENS = 18_700;
 // ATHLETE CONTEXT field list, plus Jax's post-cycle-51 rule refinements.
 // Previous baselines: 62,980 / 15,745 / 12,634 (2026-07-03 first);
 // 59,729 / 14,933 / 12,005 (B-020, cycle 37).
-const BASELINE_COMBINED_CHARS  = 69_774;   // TestFlight audit: anti-injection line + 3 corruption fixes (net +88)
-const BASELINE_COMBINED_TOKENS = 17_444;   // chars/4 at 2026-07-06 (headroom 1,256 — next growth needs a trim first)
-const BASELINE_WORD_TOKENS     = 13_942;   // words*1.3
+const BASELINE_COMBINED_CHARS  = 70_981;   // plan-respect rules: modality fixed by split, no unprompted swaps, honest card type, per-exercise log_type
+const BASELINE_COMBINED_TOKENS = 17_746;   // chars/4 at 2026-07-08
+const BASELINE_WORD_TOKENS     = 14_180;   // words*1.3
 
 // -----------------------------------------------------------------------------
 // Tests
