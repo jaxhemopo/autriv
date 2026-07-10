@@ -4,52 +4,159 @@
 // era. It answers ONE question first ("am I on track?") and everything else
 // is secondary detail below:
 //
-//   1. Hero               — big done/planned adherence, week dots, streak
-//                            (agent_workout_cards), today's focus
-//                            (agent_program_state)
+//   1. Hero               — THE one gold display number (sessions done this
+//                            week), "/ planned" quiet beside it, streak quiet,
+//                            week dots, quiet program band (agent_program_state),
+//                            goal chip from the nearest active goal
 //   2. Progression        — per-exercise "up from last time" (agent_exercise_state),
 //                            grouped Push/Pull/Legs/Hinge when a split exists
 //   3. Readiness trend    — last 14 check-ins (readiness_check), plain Views
 //   4. Weekly reviews     — agent_episodes week summaries (+ month rollup),
 //                            with the manual "Run weekly review" button kept
 //                            (Sunday Strategist force path — intentionally manual)
-//   5. Goals              — active agent_goals with client-side runway
-//   6. Nutrition          — ONE line (meal_history days logged in last 14)
+//   5. Goals              — active agent_goals with the hero countdown treatment
+//   6. Nutrition          — ONE quiet line (meal_history days logged in last 14)
 //
 // Coach insights: sections derive at most ONE conditional one-liner from the
 // already-loaded data (stalled lift / low adherence / low energy). Tapping an
 // insight opens the Coach screen with the composer pre-seeded — the athlete
 // reviews the message and sends it themselves; nothing is auto-sent.
 //
-// Design rules (mirrors CoachScreen.js):
+// Design foundation (mirrors TrainingScreen.js):
+//   - Palette is fixed dark: bg #1A1A1A, card #2A2A2A, cardHi #333333.
+//   - Spacing / type / radius / motion come from theme/tokens.js.
+//   - Gold is TEXT only (hero number, ▲ deltas, urgent countdowns, month label)
+//     plus the spec-mandated thin gold insight rule. No other gold fills.
+//   - Motion: FadeSlideIn per section (staggered), SkeletonPulse while loading
+//     (no spinner on the loading path), PressableScale + light haptic on every
+//     tappable, pull-to-refresh preserved.
 //   - Every read is RLS-scoped via the supabase client; no user_id filters needed.
 //   - Null-safe everywhere: a missing table / RLS deny / network failure renders
 //     a quiet empty state for that section — the screen never crashes.
-//   - Gold (#D4AF37) sparingly: deltas, today, insight rules, accents. No emoji.
 
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
-  TouchableOpacity,
+  Pressable,
   ActivityIndicator,
   RefreshControl,
   Alert,
-  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
-import { useTheme } from '../context/ThemeContext';
+import * as Haptics from 'expo-haptics';
+import Animated, {
+  useSharedValue,
+  useAnimatedStyle,
+  withSpring,
+  withTiming,
+  withDelay,
+  withRepeat,
+  cancelAnimation,
+} from 'react-native-reanimated';
 import { useUser } from '../context/UserContext';
+import { space, radius, type, motion, screenPadding } from '../theme/tokens';
 import { supabase } from '../supabaseClient';
 import { SundayStrategistService } from '../services/SundayStrategistService';
 
-const GOLD = '#D4AF37';
+// ── Palette (fixed dark — design foundation) ─────────────────────────────────
+
+const palette = {
+  bg: '#1A1A1A',
+  card: '#2A2A2A',
+  cardHi: '#333333',
+  text: '#F5F5F5',
+  textDim: '#AAAAAA',
+  gold: '#D4AF37',
+  hairline: 'rgba(255,255,255,0.08)',
+  barFill: 'rgba(255,255,255,0.28)', // readiness value bars (derived tone)
+};
+
+const GOLD = palette.gold;
+
+const TABULAR = { fontVariant: ['tabular-nums'] };
 
 const DAY_LETTERS = ['M', 'T', 'W', 'T', 'F', 'S', 'S']; // weeks run Mon → Sun
+
+// ── Haptics (installed; wrapped so a simulator/device quirk never throws) ────
+
+const triggerHaptic = (strength) => {
+  try {
+    const style =
+      strength === 'medium'
+        ? Haptics.ImpactFeedbackStyle.Medium
+        : Haptics.ImpactFeedbackStyle.Light;
+    Haptics.impactAsync(style).catch(() => {});
+  } catch (err) {
+    // Haptics unavailable — never let feedback break a tap.
+  }
+};
+
+// ── Motion primitives (mirrors TrainingScreen.js) ────────────────────────────
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+
+// Reusable press affordance: scale to 0.97 on press-in with the tokens.motion
+// press spring, back to 1 on release. Fires a haptic on press.
+const PressableScale = ({ style, onPress, hapticStyle = 'light', children, ...rest }) => {
+  const scale = useSharedValue(1);
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+  return (
+    <AnimatedPressable
+      style={[style, animatedStyle]}
+      onPressIn={() => {
+        scale.value = withSpring(0.97, motion.press);
+      }}
+      onPressOut={() => {
+        scale.value = withSpring(1, motion.press);
+      }}
+      onPress={(e) => {
+        triggerHaptic(hapticStyle);
+        if (onPress) onPress(e);
+      }}
+      {...rest}
+    >
+      {children}
+    </AnimatedPressable>
+  );
+};
+
+// Content entrance once data arrives: fade in + translateY 8→0 over
+// motion.fadeInMs, optionally delayed so sections stagger in.
+const FadeSlideIn = ({ children, style, delay = 0 }) => {
+  const progress = useSharedValue(0);
+  useEffect(() => {
+    progress.value = withDelay(delay, withTiming(1, { duration: motion.fadeInMs }));
+    return () => cancelAnimation(progress);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: progress.value,
+    transform: [{ translateY: (1 - progress.value) * 8 }],
+  }));
+  return <Animated.View style={[style, animatedStyle]}>{children}</Animated.View>;
+};
+
+// Subtle pulsing wrapper for skeleton placeholders (no spinners on empty layout).
+const SkeletonPulse = ({ children, style }) => {
+  const pulse = useSharedValue(0.45);
+  useEffect(() => {
+    pulse.value = withRepeat(withTiming(1, { duration: 800 }), -1, true);
+    return () => cancelAnimation(pulse);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const animatedStyle = useAnimatedStyle(() => ({ opacity: pulse.value }));
+  return <Animated.View style={[style, animatedStyle]}>{children}</Animated.View>;
+};
+
+// Per-section stagger step (~40ms) for the entrance cascade.
+const STAGGER_MS = 40;
 
 // ── Date helpers (local, never UTC — matches CoachScreen's localToday) ───────
 
@@ -135,31 +242,16 @@ function formatLogged(entry) {
   return null;
 }
 
-// Weeks until a deadline, 1 decimal (mirrors the backend's weeksTo). Null-safe.
-function weeksLeft(deadline) {
+// Deadline countdown: "6w to go" (≥14d out), "12d left" (<14d), "due" (≤0).
+// Gold inside the final two weeks. Null-safe on garbage deadlines.
+function goalCountdown(deadline) {
   if (typeof deadline !== 'string' || !deadline) return null;
-  const ms = Date.parse(`${deadline.slice(0, 10)}T00:00:00`) - startOfDay(new Date()).getTime();
-  if (Number.isNaN(ms)) return null;
-  return Math.round((ms / 604800000) * 10) / 10;
-}
-
-// Positional split lookup: today's focus = split[(today − week_anchor_date) mod len]
-// (formula from the agent_program_state migration comment).
-function computeTodayFocus(program) {
-  try {
-    const split = Array.isArray(program?.split) ? program.split : [];
-    if (split.length === 0) return null;
-    const anchorStr = typeof program?.week_anchor_date === 'string' ? program.week_anchor_date : null;
-    const anchor = anchorStr ? new Date(`${anchorStr.slice(0, 10)}T00:00:00`) : null;
-    if (!anchor || isNaN(anchor.getTime())) {
-      return typeof split[0] === 'string' ? split[0] : null;
-    }
-    const days = Math.floor((startOfDay(new Date()).getTime() - anchor.getTime()) / 86400000);
-    const idx = ((days % split.length) + split.length) % split.length;
-    return typeof split[idx] === 'string' ? split[idx] : null;
-  } catch (e) {
-    return null;
-  }
+  const d = new Date(`${deadline.slice(0, 10)}T00:00:00`);
+  if (isNaN(d.getTime())) return null;
+  const days = Math.round((d.getTime() - startOfDay(new Date()).getTime()) / 86400000);
+  if (days <= 0) return { label: 'due', gold: true };
+  if (days < 14) return { label: `${days}d left`, gold: true };
+  return { label: `${Math.floor(days / 7)}w to go`, gold: false };
 }
 
 // Simple name-based movement bucket — only used for visual grouping when the
@@ -193,7 +285,6 @@ async function quietSelect(label, run) {
 }
 
 export default function StatsScreen({ navigation }) {
-  const { colors, isDarkMode } = useTheme();
   const { devPremiumOverride } = useUser();
 
   const [loading, setLoading] = useState(true);
@@ -360,7 +451,7 @@ export default function StatsScreen({ navigation }) {
   };
 
   // ── Manual weekly review (kept from the old screen — intentionally manual).
-  // The Sunday Strategist force path is unchanged; we just relocate its button.
+  // The Sunday Strategist force path is unchanged; we just restyle its button.
   const runWeeklyReview = async () => {
     if (reviewRunning) return;
     setReviewRunning(true);
@@ -390,10 +481,10 @@ export default function StatsScreen({ navigation }) {
       const age = daysSince(ex?.last_seen_date);
       if (age == null || age <= 14) continue;
       const name = ex.display_name;
-      const since = fmtShortDate(ex.last_seen_date) || ex.last_seen_date.slice(0, 10);
+      const weeks = Math.max(1, Math.floor(age / 7));
       return {
-        text: `${name} hasn't moved since ${since} — ask coach to adjust`,
-        seed: `My ${name} has stalled — can we adjust the plan?`,
+        text: `${name} hasn't moved in ${weeks} weeks — ask coach to adjust`,
+        seed: `${name} hasn't moved in ${weeks} weeks — should we adjust it?`,
       };
     }
     return null;
@@ -404,7 +495,7 @@ export default function StatsScreen({ navigation }) {
     weekStats.planned >= 2 && weekStats.done / weekStats.planned < 0.5
       ? {
           text: `${weekStats.done} of ${weekStats.planned} sessions this week — replan?`,
-          seed: `I've only done ${weekStats.done} of ${weekStats.planned} sessions this week — help me replan the rest of the week.`,
+          seed: `I've only done ${weekStats.done} of ${weekStats.planned} sessions this week — should we replan?`,
         }
       : null;
 
@@ -419,8 +510,8 @@ export default function StatsScreen({ navigation }) {
     const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
     if (mean > 2.4) return null;
     return {
-      text: "Energy's been low — deload?",
-      seed: "My energy's been low all week — should we deload?",
+      text: "Energy's been trending low — deload?",
+      seed: "My energy's been trending low — worth a deload?",
     };
   })();
 
@@ -429,122 +520,116 @@ export default function StatsScreen({ navigation }) {
     navigation.navigate('Coach', { seed });
   };
 
+  // Nearest active goal for the hero chip: soonest deadline wins; if nothing
+  // has a deadline, fall back to the first (oldest = primary) open-ended goal.
+  const nearestGoal = (() => {
+    if (goals.length === 0) return null;
+    const dated = goals
+      .filter((g) => goalCountdown(g?.deadline) != null)
+      .sort((a, b) => String(a.deadline).localeCompare(String(b.deadline)));
+    return dated[0] || goals[0];
+  })();
+
   // ── Shared bits ──
 
-  const cardStyle = {
-    backgroundColor: isDarkMode ? '#222222' : '#FFFFFF',
-    borderColor: isDarkMode ? 'rgba(255,255,255,0.1)' : colors.border,
-  };
-  const hairline = isDarkMode ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)';
-
   const SectionHeader = ({ label }) => (
-    <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>{label}</Text>
+    <View style={styles.sectionHeaderWrap}>
+      <Text style={styles.sectionHeaderText}>{label}</Text>
+    </View>
   );
 
-  const EmptyLine = ({ text }) => (
-    <Text style={[styles.emptyLine, { color: colors.textSecondary }]}>{text}</Text>
-  );
+  const EmptyLine = ({ text }) => <Text style={styles.emptyLine}>{text}</Text>;
 
   // One-line coach insight row: thin gold left rule, muted text, chevron.
-  // Rendered as the last row of a section card; tap → Coach with a seed.
+  // Rendered as the last row of a section; tap → Coach with a seed.
   const InsightRow = ({ insight }) => {
     if (!insight) return null;
     const canNavigate = typeof navigation?.navigate === 'function';
     return (
-      <TouchableOpacity
+      <PressableScale
         onPress={canNavigate ? () => openCoach(insight.seed) : undefined}
         disabled={!canNavigate}
-        activeOpacity={0.6}
-        style={[styles.insightRow, { borderTopColor: hairline }]}
+        style={styles.insightRow}
       >
         <View style={styles.insightRule} />
-        <Text style={[styles.insightText, { color: colors.textSecondary }]} numberOfLines={2}>
+        <Text style={styles.insightText} numberOfLines={2}>
           {insight.text}
         </Text>
         {canNavigate ? (
-          <Ionicons name="chevron-forward" size={13} color={colors.textSecondary} />
+          <Ionicons name="chevron-forward" size={type.caption.fontSize} color={palette.textDim} />
         ) : null}
-      </TouchableOpacity>
+      </PressableScale>
     );
   };
 
   // ── 1. Hero: "am I on track?" ──
 
   const dotStyleFor = (d) => {
-    if (d.done) return { backgroundColor: GOLD };
-    if (d.planned && d.isFuture) {
-      return { borderWidth: 1.5, borderColor: 'rgba(212,175,55,0.55)', backgroundColor: 'transparent' };
-    }
-    if (d.planned) {
-      // planned but not done (today or missed) — hollow, muted
-      return {
-        borderWidth: 1.5,
-        borderColor: isDarkMode ? 'rgba(255,255,255,0.3)' : 'rgba(0,0,0,0.25)',
-        backgroundColor: 'transparent',
-      };
-    }
-    // rest day
-    return { backgroundColor: isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)' };
+    if (d.done) return styles.dotDone;
+    if (d.planned && d.isFuture) return styles.dotPlannedFuture;
+    if (d.planned) return styles.dotPlannedOpen; // today or missed — hollow, muted
+    return styles.dotRest;
   };
 
-  const renderHero = () => {
-    const todayFocus = computeTodayFocus(program);
-    const weekLine =
-      program?.plan_exists && program?.current_week && program?.program_length_weeks
-        ? `week ${program.current_week} of ${program.program_length_weeks}`
-        : null;
-    const subBits = [
-      todayFocus ? `Today: ${todayFocus}` : null,
-      program?.phase_name || weekLine || (program ? null : 'no plan yet'),
-    ].filter(Boolean);
+  // Quiet program band: "Week 3/12 · Hypertrophy" — hidden without a program.
+  const programBand =
+    program?.plan_exists && program?.current_week != null && program?.program_length_weeks != null
+      ? `Week ${program.current_week}/${program.program_length_weeks}${
+          program?.phase_name ? ` · ${program.phase_name}` : ''
+        }`
+      : null;
+
+  const renderGoalChip = () => {
+    if (!nearestGoal) return null;
+    const cd = goalCountdown(nearestGoal.deadline);
     return (
-      <View style={[styles.heroCard, cardStyle]}>
-        <View style={styles.heroTopRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.heroKicker, { color: colors.textSecondary }]}>Sessions this week</Text>
-            <Text style={[styles.heroValue, { color: colors.text }]}>
-              {weekStats.done}
-              <Text style={[styles.heroValueDim, { color: colors.textSecondary }]}>
-                {` / ${weekStats.planned}`}
-              </Text>
-            </Text>
-          </View>
-          <View style={styles.heroStreak}>
-            <Text style={[styles.heroStreakValue, { color: weekStats.streak > 0 ? GOLD : colors.textSecondary }]}>
-              {weekStats.streak}
-              <Text style={styles.heroStreakUnit}>d</Text>
-            </Text>
-            <Text style={[styles.heroStreakLabel, { color: colors.textSecondary }]}>streak</Text>
-          </View>
-        </View>
-
-        <View style={styles.heroDotsRow}>
-          {weekDays.map((d) => (
-            <View key={d.date} style={styles.heroDotCol}>
-              <Text
-                style={[
-                  styles.heroDotDay,
-                  { color: d.isToday ? GOLD : colors.textSecondary },
-                  d.isToday && { fontWeight: '800' },
-                ]}
-              >
-                {d.letter}
-              </Text>
-              <View style={[styles.heroDot, dotStyleFor(d)]} />
-            </View>
-          ))}
-        </View>
-
-        {subBits.length > 0 ? (
-          <Text style={[styles.heroSub, { color: colors.textSecondary }]} numberOfLines={1}>
-            {subBits.join(' · ')}
-          </Text>
+      <PressableScale
+        onPress={() =>
+          openCoach(`Let's talk about my goal: "${nearestGoal.goal_text}" — how am I tracking?`)
+        }
+        style={styles.goalChip}
+      >
+        <Text style={styles.goalChipText} numberOfLines={1}>
+          {nearestGoal.goal_text}
+        </Text>
+        {cd ? (
+          <Text style={[styles.goalChipCountdown, cd.gold && { color: GOLD }]}>{cd.label}</Text>
         ) : null}
-
-        <InsightRow insight={adherenceInsight} />
-      </View>
+        <Ionicons name="chevron-forward" size={type.caption.fontSize} color={palette.textDim} />
+      </PressableScale>
     );
   };
+
+  const renderHero = () => (
+    <View style={styles.heroCard}>
+      <Text style={styles.heroKicker}>Sessions this week</Text>
+      <View style={styles.heroTopRow}>
+        <Text style={styles.heroValue}>{weekStats.done}</Text>
+        <Text style={styles.heroPlanned}>{`/ ${weekStats.planned} planned`}</Text>
+        <View style={styles.heroSpacer} />
+        <Text style={styles.heroStreak}>{`${weekStats.streak}d streak`}</Text>
+      </View>
+
+      <View style={styles.heroDotsRow}>
+        {weekDays.map((d) => (
+          <View key={d.date} style={styles.heroDotCol}>
+            <Text style={[styles.heroDotDay, d.isToday && styles.heroDotDayToday]}>{d.letter}</Text>
+            <View style={[styles.heroDot, dotStyleFor(d)]} />
+          </View>
+        ))}
+      </View>
+
+      {programBand ? (
+        <Text style={styles.programBand} numberOfLines={1}>
+          {programBand}
+        </Text>
+      ) : null}
+
+      {renderGoalChip()}
+
+      <InsightRow insight={adherenceInsight} />
+    </View>
+  );
 
   // ── 2. Progression ──
 
@@ -555,9 +640,9 @@ export default function StatsScreen({ navigation }) {
       return <Text style={[styles.deltaText, { color: GOLD }]}>{`▲ +${trimNum(lastW - prevW)}`}</Text>;
     }
     if (lastW != null && prevW != null && lastW < prevW) {
-      return <Text style={[styles.deltaText, { color: colors.textSecondary }]}>{`▼ ${trimNum(prevW - lastW)}`}</Text>;
+      return <Text style={styles.deltaText}>{`▼ ${trimNum(prevW - lastW)}`}</Text>;
     }
-    return <Text style={[styles.deltaText, { color: colors.textSecondary }]}>{'▬'}</Text>;
+    return <Text style={styles.deltaText}>{'▬'}</Text>;
   };
 
   const renderProgressionRow = (ex, i) => {
@@ -567,21 +652,21 @@ export default function StatsScreen({ navigation }) {
     return (
       <View
         key={ex?.canonical_id || `${ex?.display_name}-${i}`}
-        style={[styles.progRow, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: hairline }]}
+        style={[styles.progRow, i > 0 && styles.rowDivider]}
       >
-        <View style={{ flex: 1, paddingRight: 8 }}>
-          <Text style={[styles.progName, { color: colors.text }]} numberOfLines={1}>
+        <View style={styles.progLeft}>
+          <Text style={styles.progName} numberOfLines={1}>
             {ex?.display_name || 'Exercise'}
           </Text>
           {best ? (
-            <Text style={[styles.progBest, { color: colors.textSecondary }]} numberOfLines={1}>
+            <Text style={styles.progBest} numberOfLines={1}>
               best {best}
               {bestDate ? ` · ${bestDate}` : ''}
             </Text>
           ) : null}
         </View>
         <View style={styles.progRight}>
-          <Text style={[styles.progLast, { color: colors.text }]}>{last || '—'}</Text>
+          <Text style={styles.progLast}>{last || '—'}</Text>
           {renderDelta(ex)}
         </View>
       </View>
@@ -605,26 +690,21 @@ export default function StatsScreen({ navigation }) {
 
     return buckets.map((b, gi) => (
       <View key={b}>
-        <Text style={[styles.progGroupHeader, { color: colors.textSecondary }, gi > 0 && { marginTop: 12 }]}>
-          {b}
-        </Text>
+        <Text style={[styles.progGroupHeader, gi > 0 && { marginTop: space.md }]}>{b}</Text>
         {groups.get(b).map(renderProgressionRow)}
       </View>
     ));
   };
 
-  const renderProgression = () => (
-    <View style={[styles.card, cardStyle]}>
-      {exercises.length === 0 ? (
-        <EmptyLine text="No logged lifts yet — finish a session card with weights and this fills in." />
-      ) : (
-        <View>
-          {renderProgressionBody()}
-          <InsightRow insight={stallInsight} />
-        </View>
-      )}
-    </View>
-  );
+  const renderProgression = () =>
+    exercises.length === 0 ? (
+      <EmptyLine text="No logged lifts yet — finish a session card with weights and this fills in." />
+    ) : (
+      <View>
+        {renderProgressionBody()}
+        <InsightRow insight={stallInsight} />
+      </View>
+    );
 
   // ── 3. Readiness trend ──
 
@@ -632,7 +712,7 @@ export default function StatsScreen({ navigation }) {
     const todayStr = localDateStr(new Date());
     return (
       <View style={styles.readyRow} key={key}>
-        <Text style={[styles.readyLabel, { color: colors.textSecondary }]}>{label}</Text>
+        <Text style={styles.readyLabel}>{label}</Text>
         <View style={styles.readyBars}>
           {readiness.map((r, i) => {
             const v = typeof r?.[key] === 'number' ? Math.min(5, Math.max(1, r[key])) : null;
@@ -643,16 +723,12 @@ export default function StatsScreen({ navigation }) {
                 style={[
                   styles.readyBar,
                   {
-                    height: v != null ? 4 + v * 3 : 3,
+                    height: v != null ? space.xs + v * 3 : 3,
                     backgroundColor: isToday
-                      ? GOLD
+                      ? palette.text
                       : v != null
-                        ? isDarkMode
-                          ? 'rgba(255,255,255,0.3)'
-                          : 'rgba(0,0,0,0.25)'
-                        : isDarkMode
-                          ? 'rgba(255,255,255,0.1)'
-                          : 'rgba(0,0,0,0.08)',
+                        ? palette.barFill
+                        : palette.hairline,
                   },
                 ]}
               />
@@ -663,109 +739,92 @@ export default function StatsScreen({ navigation }) {
     );
   };
 
-  const renderReadiness = () => (
-    <View style={[styles.card, cardStyle]}>
-      {readiness.length === 0 ? (
-        <EmptyLine text="No readiness check-ins yet — the coach asks each morning." />
-      ) : (
-        <View>
-          {renderReadinessMetric('Soreness', 'soreness')}
-          {renderReadinessMetric('Stiffness', 'joint_stiffness')}
-          {renderReadinessMetric('Energy', 'sleep_energy')}
-          <View style={styles.readyAxis}>
-            <Text style={[styles.readyAxisText, { color: colors.textSecondary }]}>
-              {fmtShortDate(readiness[0]?.check_date) || ''}
-            </Text>
-            <Text style={[styles.readyAxisText, { color: colors.textSecondary }]}>
-              {fmtShortDate(readiness[readiness.length - 1]?.check_date) || ''}
-            </Text>
-          </View>
-          <InsightRow insight={readinessInsight} />
+  const renderReadiness = () =>
+    readiness.length === 0 ? (
+      <EmptyLine text="No readiness check-ins yet — the coach asks each morning." />
+    ) : (
+      <View>
+        {renderReadinessMetric('Soreness', 'soreness')}
+        {renderReadinessMetric('Stiffness', 'joint_stiffness')}
+        {renderReadinessMetric('Energy', 'sleep_energy')}
+        <View style={styles.readyAxis}>
+          <Text style={styles.readyAxisText}>{fmtShortDate(readiness[0]?.check_date) || ''}</Text>
+          <Text style={styles.readyAxisText}>
+            {fmtShortDate(readiness[readiness.length - 1]?.check_date) || ''}
+          </Text>
         </View>
-      )}
-    </View>
-  );
+        <InsightRow insight={readinessInsight} />
+      </View>
+    );
 
   // ── 4. Weekly reviews ──
 
-  const renderEpisode = (ep, distinct) => {
+  const renderEpisode = (ep, distinct, i) => {
     const range = [fmtShortDate(ep?.period_start), fmtShortDate(ep?.period_end)].filter(Boolean).join(' – ');
     return (
-      <View
-        key={ep?.id || ep?.period_start}
-        style={[styles.card, cardStyle, distinct && { borderColor: 'rgba(212,175,55,0.45)' }]}
-      >
-        <View style={styles.episodeHeader}>
-          <Text style={[styles.episodeRange, { color: distinct ? GOLD : colors.textSecondary }]}>
-            {distinct ? `MONTH · ${range}` : range}
-          </Text>
-        </View>
-        <Text style={[styles.episodeSummary, { color: colors.text }]}>{ep?.summary || ''}</Text>
+      <View key={ep?.id || ep?.period_start} style={[styles.episodeBlock, i > 0 && styles.rowDivider]}>
+        <Text style={[styles.episodeRange, distinct && { color: GOLD }]}>
+          {distinct ? `MONTH · ${range}` : range}
+        </Text>
+        <Text style={styles.episodeSummary}>{ep?.summary || ''}</Text>
       </View>
     );
   };
 
   const renderReviews = () => (
     <View>
-      {monthEpisode ? renderEpisode(monthEpisode, true) : null}
+      {monthEpisode ? renderEpisode(monthEpisode, true, 0) : null}
       {weekEpisodes.length === 0 && !monthEpisode ? (
-        <View style={[styles.card, cardStyle]}>
-          <EmptyLine text="No weekly reviews yet — they appear after your first full week." />
-        </View>
+        <EmptyLine text="No weekly reviews yet — they appear after your first full week." />
       ) : (
-        weekEpisodes.map((ep) => renderEpisode(ep, false))
+        weekEpisodes.map((ep, i) => renderEpisode(ep, false, monthEpisode ? i + 1 : i))
       )}
-      <TouchableOpacity
+      <PressableScale
         onPress={runWeeklyReview}
         disabled={reviewRunning}
-        style={[styles.reviewButton, cardStyle, reviewRunning && { opacity: 0.5 }]}
+        style={[styles.reviewButton, reviewRunning && styles.reviewButtonRunning]}
       >
         {reviewRunning ? (
-          <ActivityIndicator size="small" color={GOLD} style={{ marginRight: 8 }} />
+          <ActivityIndicator size="small" color={palette.textDim} style={styles.reviewButtonIcon} />
         ) : (
-          <Ionicons name="refresh-outline" size={15} color={GOLD} style={{ marginRight: 8 }} />
+          <Ionicons
+            name="refresh-outline"
+            size={type.label.fontSize}
+            color={palette.textDim}
+            style={styles.reviewButtonIcon}
+          />
         )}
-        <Text style={[styles.reviewButtonText, { color: colors.text }]}>Run weekly review</Text>
-      </TouchableOpacity>
+        <Text style={styles.reviewButtonText}>Run weekly review</Text>
+      </PressableScale>
     </View>
   );
 
-  // ── 5. Goals ──
+  // ── 5. Goals (each row reuses the hero countdown treatment) ──
 
-  const renderGoals = () => (
-    <View style={[styles.card, cardStyle]}>
-      {goals.length === 0 ? (
-        <EmptyLine text="No active goals — set one with the coach." />
-      ) : (
-        goals.map((g, i) => {
-          const wl = weeksLeft(g?.deadline);
-          const deadline = fmtShortDate(g?.deadline);
-          return (
-            <View
-              key={`${g?.goal_text}-${i}`}
-              style={[styles.goalRow, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: hairline }]}
-            >
-              <Text style={[styles.goalText, { color: colors.text }]} numberOfLines={2}>
+  const renderGoals = () =>
+    goals.length === 0 ? (
+      <EmptyLine text="No active goals — set one with the coach." />
+    ) : (
+      goals.map((g, i) => {
+        const cd = goalCountdown(g?.deadline);
+        const deadline = fmtShortDate(g?.deadline);
+        return (
+          <View key={`${g?.goal_text}-${i}`} style={[styles.goalRow, i > 0 && styles.rowDivider]}>
+            <View style={styles.goalLeft}>
+              <Text style={styles.goalText} numberOfLines={2}>
                 {g.goal_text}
               </Text>
-              {deadline ? (
-                <View style={styles.goalMeta}>
-                  <Text style={[styles.goalDeadline, { color: colors.textSecondary }]}>{deadline}</Text>
-                  {wl != null ? (
-                    <Text style={[styles.goalWeeks, { color: wl <= 2 ? GOLD : colors.textSecondary }]}>
-                      {wl <= 0 ? 'due' : `${trimNum(wl)}w left`}
-                    </Text>
-                  ) : null}
-                </View>
-              ) : null}
+              {deadline ? <Text style={styles.goalDeadline}>{deadline}</Text> : null}
             </View>
-          );
-        })
-      )}
-    </View>
-  );
+            {cd ? (
+              <Text style={[styles.goalCountdown, cd.gold && { color: GOLD }]}>{cd.label}</Text>
+            ) : null}
+          </View>
+        );
+      })
+    );
 
-  // ── 6. Nutrition, one line ──
+  // ── 6. Nutrition, one quiet line ──
 
   const renderNutritionLine = () => {
     const tracked = typeof nutritionDays === 'number' && nutritionDays > 0;
@@ -773,53 +832,73 @@ export default function StatsScreen({ navigation }) {
       ? `Nutrition: logged ${nutritionDays} of last 14 days.`
       : "Nutrition: not tracked — coach assumes it's dialed in.";
     const canNavigate = tracked && typeof navigation?.navigate === 'function';
-    const inner = (
-      <View style={styles.nutritionRow}>
-        <Text style={[styles.nutritionText, { color: colors.textSecondary }]}>{line}</Text>
-        {canNavigate ? <Ionicons name="chevron-forward" size={13} color={colors.textSecondary} /> : null}
-      </View>
-    );
-    if (!canNavigate) return inner;
+    if (!canNavigate) {
+      return (
+        <View style={styles.nutritionRow}>
+          <Text style={styles.nutritionText}>{line}</Text>
+        </View>
+      );
+    }
     return (
-      <TouchableOpacity onPress={() => navigation.navigate('Nutrition')} activeOpacity={0.6}>
-        {inner}
-      </TouchableOpacity>
+      <PressableScale onPress={() => navigation.navigate('Nutrition')} style={styles.nutritionRow}>
+        <Text style={styles.nutritionText}>{line}</Text>
+        <Ionicons name="chevron-forward" size={type.caption.fontSize} color={palette.textDim} />
+      </PressableScale>
     );
   };
 
+  // ── Loading skeleton: hero + two section stubs, pulsing (never a spinner) ──
+
+  const renderSkeleton = () => (
+    <SkeletonPulse style={styles.skeletonWrap}>
+      <View style={styles.heroCard}>
+        <View style={[styles.skelBar, styles.skelKicker]} />
+        <View style={[styles.skelBar, styles.skelHero]} />
+        <View style={[styles.skelBar, styles.skelBand]} />
+      </View>
+      {[0, 1].map((s) => (
+        <View key={s} style={styles.skelSection}>
+          <View style={[styles.skelBar, styles.skelHeading]} />
+          <View style={[styles.skelBar, styles.skelRowWide]} />
+          <View style={[styles.skelBar, styles.skelRowNarrow]} />
+        </View>
+      ))}
+    </SkeletonPulse>
+  );
+
   // ── Screen ──
 
+  const sections = [
+    { key: 'progression', label: 'Progression', body: renderProgression },
+    { key: 'readiness', label: 'Readiness', body: renderReadiness },
+    { key: 'reviews', label: 'Weekly reviews', body: renderReviews },
+    { key: 'goals', label: 'Goals', body: renderGoals },
+  ];
+
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={['top']}>
-      <View style={[styles.topBar, { borderBottomColor: isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)' }]}>
-        <Text style={[styles.topBarTitle, { color: colors.text }]}>Progress</Text>
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <View style={styles.topBar}>
+        <Text style={styles.topBarTitle}>Progress</Text>
       </View>
 
       {loading ? (
-        <View style={styles.loadingWrap}>
-          <ActivityIndicator color={GOLD} />
-        </View>
+        renderSkeleton()
       ) : (
         <ScrollView
-          style={{ flex: 1 }}
+          style={styles.scroll}
           contentContainerStyle={styles.scrollContent}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={GOLD} />}
         >
-          {renderHero()}
+          <FadeSlideIn>{renderHero()}</FadeSlideIn>
 
-          <SectionHeader label="Progression" />
-          {renderProgression()}
+          {sections.map((s, i) => (
+            <FadeSlideIn key={s.key} delay={(i + 1) * STAGGER_MS}>
+              <SectionHeader label={s.label} />
+              {s.body()}
+            </FadeSlideIn>
+          ))}
 
-          <SectionHeader label="Readiness" />
-          {renderReadiness()}
-
-          <SectionHeader label="Weekly reviews" />
-          {renderReviews()}
-
-          <SectionHeader label="Goals" />
-          {renderGoals()}
-
-          {renderNutritionLine()}
+          <FadeSlideIn delay={(sections.length + 1) * STAGGER_MS}>{renderNutritionLine()}</FadeSlideIn>
         </ScrollView>
       )}
     </SafeAreaView>
@@ -827,178 +906,219 @@ export default function StatsScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: {
+    flex: 1,
+    backgroundColor: palette.bg,
+  },
   topBar: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
+    paddingHorizontal: screenPadding,
+    paddingVertical: space.md,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: palette.hairline,
   },
   topBarTitle: {
-    fontSize: 17,
-    fontWeight: '700',
+    ...type.heading,
+    color: palette.text,
   },
-  loadingWrap: {
+  scroll: {
     flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 120,
+    paddingHorizontal: screenPadding,
+    paddingTop: space.lg,
+    paddingBottom: space.xl * 5, // clears the floating tab bar
   },
 
-  sectionHeader: {
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 1.2,
-    textTransform: 'uppercase',
-    marginTop: 24,
-    marginBottom: 8,
+  // Flat sections: heading + hairline underline instead of nested boxes.
+  sectionHeaderWrap: {
+    marginTop: space.xl,
+    marginBottom: space.md,
+    paddingBottom: space.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: palette.hairline,
+  },
+  sectionHeaderText: {
+    ...type.heading,
+    color: palette.text,
+  },
+  rowDivider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.hairline,
   },
   emptyLine: {
-    fontSize: 13,
-    lineHeight: 19,
-  },
-
-  card: {
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 14,
-    marginBottom: 8,
+    ...type.caption,
+    color: palette.textDim,
   },
 
   // Coach insight row (shared): thin gold left rule, muted line, chevron.
   insightRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 12,
-    paddingTop: 12,
+    marginTop: space.md,
+    paddingTop: space.md,
     borderTopWidth: StyleSheet.hairlineWidth,
-    gap: 8,
+    borderTopColor: palette.hairline,
+    gap: space.sm,
   },
   insightRule: {
-    width: 2,
+    width: 2, // spec-mandated thin gold rule (the one gold fill on screen)
     alignSelf: 'stretch',
     borderRadius: 1,
     backgroundColor: GOLD,
   },
   insightText: {
     flex: 1,
-    fontSize: 13,
-    lineHeight: 18,
+    ...type.caption,
+    color: palette.textDim,
   },
 
-  // 1. Hero
+  // 1. Hero — the only card surface; its number is the only glow.
   heroCard: {
-    borderRadius: 16,
+    backgroundColor: palette.card,
+    borderRadius: radius.hero,
     borderWidth: StyleSheet.hairlineWidth,
-    padding: 16,
+    borderColor: palette.hairline,
+    padding: space.lg,
+  },
+  heroKicker: {
+    ...type.caption,
+    color: palette.textDim,
+    textTransform: 'uppercase',
+    letterSpacing: 1.2,
+    marginBottom: space.xs,
   },
   heroTopRow: {
     flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-  },
-  heroKicker: {
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 1.2,
-    textTransform: 'uppercase',
-    marginBottom: 2,
+    alignItems: 'baseline',
   },
   heroValue: {
-    fontSize: 44,
-    fontWeight: '800',
-    letterSpacing: -1,
-    lineHeight: 48,
+    ...type.display,
+    ...TABULAR,
+    color: GOLD,
   },
-  heroValueDim: {
-    fontSize: 22,
-    fontWeight: '600',
-    letterSpacing: -0.5,
+  heroPlanned: {
+    ...type.body,
+    ...TABULAR,
+    color: palette.textDim,
+    marginLeft: space.sm,
+  },
+  heroSpacer: {
+    flex: 1,
   },
   heroStreak: {
-    alignItems: 'flex-end',
-    paddingBottom: 4,
-  },
-  heroStreakValue: {
-    fontSize: 20,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-  },
-  heroStreakUnit: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  heroStreakLabel: {
-    fontSize: 10,
-    fontWeight: '600',
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
-    marginTop: 1,
+    ...type.caption,
+    ...TABULAR,
+    color: palette.textDim,
   },
   heroDotsRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginTop: 14,
-    paddingHorizontal: 4,
+    marginTop: space.lg,
+    paddingHorizontal: space.xs,
   },
   heroDotCol: {
     alignItems: 'center',
-    gap: 6,
+    gap: space.xs,
   },
   heroDotDay: {
-    fontSize: 10,
-    fontWeight: '600',
-    letterSpacing: 0.4,
+    ...type.caption,
+    color: palette.textDim,
+  },
+  heroDotDayToday: {
+    color: palette.text,
+    fontWeight: type.label.fontWeight,
   },
   heroDot: {
     width: 10,
     height: 10,
-    borderRadius: 5,
+    borderRadius: radius.pill,
   },
-  heroSub: {
-    fontSize: 12,
-    marginTop: 12,
+  dotDone: {
+    backgroundColor: palette.text,
+  },
+  dotPlannedFuture: {
+    borderWidth: 1,
+    borderColor: palette.textDim,
+    backgroundColor: 'transparent',
+  },
+  dotPlannedOpen: {
+    borderWidth: 1,
+    borderColor: palette.barFill,
+    backgroundColor: 'transparent',
+  },
+  dotRest: {
+    backgroundColor: palette.hairline,
+  },
+  programBand: {
+    ...type.caption,
+    ...TABULAR,
+    color: palette.textDim,
+    marginTop: space.md,
+  },
+  goalChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    backgroundColor: palette.cardHi,
+    borderRadius: radius.pill,
+    paddingVertical: space.sm,
+    paddingHorizontal: space.md,
+    gap: space.sm,
+    marginTop: space.md,
+  },
+  goalChipText: {
+    ...type.caption,
+    color: palette.textDim,
+    flexShrink: 1,
+  },
+  goalChipCountdown: {
+    ...type.caption,
+    ...TABULAR,
+    fontWeight: type.label.fontWeight,
+    color: palette.text,
   },
 
   // 2. Progression
   progGroupHeader: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.8,
-    textTransform: 'uppercase',
-    marginBottom: 2,
-    opacity: 0.9,
+    ...type.heading,
+    color: palette.textDim,
+    marginBottom: space.xs,
   },
   progRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 9,
+    paddingVertical: space.sm,
+  },
+  progLeft: {
+    flex: 1,
+    paddingRight: space.sm,
   },
   progName: {
-    fontSize: 14,
-    fontWeight: '700',
+    ...type.label,
+    color: palette.text,
   },
   progBest: {
-    fontSize: 11,
-    marginTop: 2,
+    ...type.caption,
+    color: palette.textDim,
+    marginTop: space.xs / 2,
   },
   progRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: space.sm,
   },
   progLast: {
-    fontSize: 13,
-    fontWeight: '600',
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    ...type.label,
+    ...TABULAR,
+    color: palette.text,
   },
   deltaText: {
-    fontSize: 11,
-    fontWeight: '700',
-    minWidth: 34,
+    ...type.caption,
+    ...TABULAR,
+    fontWeight: type.label.fontWeight,
+    color: palette.textDim,
+    minWidth: space.xxl,
     textAlign: 'right',
   },
 
@@ -1006,85 +1126,99 @@ const styles = StyleSheet.create({
   readyRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    marginBottom: 10,
+    marginBottom: space.sm,
   },
   readyLabel: {
-    width: 64,
-    fontSize: 11,
-    marginBottom: 1,
+    width: space.xxxl + space.lg,
+    ...type.caption,
+    color: palette.textDim,
   },
   readyBars: {
     flex: 1,
     flexDirection: 'row',
     justifyContent: 'flex-end',
     alignItems: 'flex-end',
-    gap: 4,
-    height: 20,
+    gap: space.xs,
+    height: space.lg + space.xs,
   },
   readyBar: {
-    width: 9,
+    width: space.sm,
     borderRadius: 2,
   },
   readyAxis: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    paddingLeft: 64,
-    marginTop: 2,
+    paddingLeft: space.xxxl + space.lg,
+    marginTop: space.xs / 2,
   },
   readyAxisText: {
-    fontSize: 9,
-    opacity: 0.8,
+    ...type.caption,
+    ...TABULAR,
+    color: palette.textDim,
   },
 
-  // 4. Weekly reviews
-  episodeHeader: {
-    marginBottom: 6,
+  // 4. Weekly reviews — flat blocks with hairline dividers.
+  episodeBlock: {
+    paddingVertical: space.md,
   },
   episodeRange: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.8,
+    ...type.caption,
+    color: palette.textDim,
     textTransform: 'uppercase',
+    letterSpacing: 1.2,
+    marginBottom: space.xs,
   },
   episodeSummary: {
-    fontSize: 13,
-    lineHeight: 19,
+    ...type.caption,
+    color: palette.text,
   },
   reviewButton: {
+    // Ghost / quiet — deliberately NOT gold; the hero number is the only glow.
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 12,
+    borderRadius: radius.card,
     borderWidth: StyleSheet.hairlineWidth,
-    paddingVertical: 11,
-    marginTop: 2,
+    borderColor: palette.hairline,
+    backgroundColor: 'transparent',
+    paddingVertical: space.md,
+    marginTop: space.md,
+  },
+  reviewButtonRunning: {
+    opacity: 0.5,
+  },
+  reviewButtonIcon: {
+    marginRight: space.sm,
   },
   reviewButtonText: {
-    fontSize: 13,
-    fontWeight: '700',
+    ...type.label,
+    color: palette.textDim,
   },
 
-  // 5. Goals
+  // 5. Goals — hero countdown treatment per row.
   goalRow: {
-    paddingVertical: 9,
-  },
-  goalText: {
-    fontSize: 14,
-    fontWeight: '600',
-    lineHeight: 19,
-  },
-  goalMeta: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginTop: 3,
+    paddingVertical: space.sm,
+  },
+  goalLeft: {
+    flex: 1,
+    paddingRight: space.sm,
+  },
+  goalText: {
+    ...type.label,
+    color: palette.text,
   },
   goalDeadline: {
-    fontSize: 11,
+    ...type.caption,
+    color: palette.textDim,
+    marginTop: space.xs / 2,
   },
-  goalWeeks: {
-    fontSize: 11,
-    fontWeight: '700',
+  goalCountdown: {
+    ...type.caption,
+    ...TABULAR,
+    fontWeight: type.label.fontWeight,
+    color: palette.textDim,
   },
 
   // 6. Nutrition line
@@ -1092,11 +1226,51 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
-    marginTop: 24,
-    paddingVertical: 6,
+    gap: space.xs,
+    marginTop: space.xl,
+    paddingVertical: space.sm,
   },
   nutritionText: {
-    fontSize: 12,
+    ...type.caption,
+    color: palette.textDim,
+  },
+
+  // Skeleton (loading) — hero + two section stubs.
+  skeletonWrap: {
+    flex: 1,
+    paddingHorizontal: screenPadding,
+    paddingTop: space.lg,
+  },
+  skelBar: {
+    backgroundColor: palette.cardHi,
+    borderRadius: space.xs,
+    height: space.md,
+  },
+  skelKicker: {
+    width: '35%',
+  },
+  skelHero: {
+    width: '55%',
+    height: space.xxl,
+    marginTop: space.md,
+  },
+  skelBand: {
+    width: '70%',
+    marginTop: space.md,
+  },
+  skelSection: {
+    marginTop: space.xl,
+  },
+  skelHeading: {
+    width: '40%',
+    height: space.lg,
+    marginBottom: space.md,
+  },
+  skelRowWide: {
+    width: '100%',
+    marginBottom: space.sm,
+  },
+  skelRowNarrow: {
+    width: '80%',
   },
 });
