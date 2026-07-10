@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, TextInput, Button, TouchableOpacity, Alert, ScrollView, StyleSheet, Linking, Switch, Image, Platform, KeyboardAvoidingView } from 'react-native';
+import { View, Text, TextInput, Button, TouchableOpacity, Alert, ScrollView, StyleSheet, Linking, Image, Platform, KeyboardAvoidingView } from 'react-native';
 import { supabase } from '../supabaseClient';
 import { Ionicons } from '@expo/vector-icons';
 import Slider from '@react-native-community/slider';
@@ -10,6 +10,10 @@ import { useUser } from '../context/UserContext';
 import StepShell from '../components/onboarding/StepShell';
 import SelectCard from '../components/onboarding/SelectCard';
 import StepTransition from '../components/onboarding/StepTransition';
+import Chip from '../components/onboarding/Chip';
+import Stepper from '../components/onboarding/Stepper';
+import PressableScale from '../components/onboarding/PressableScale';
+import { space, radius, type } from '../theme/tokens';
 
 const steps = [
   'auth',
@@ -49,6 +53,7 @@ export default function OnboardingScreen({ navigation }) {
     weight_lbs: '154'
   });
   const [units, setUnits] = useState('metric'); // 'metric' or 'imperial'
+  const [usernameFocused, setUsernameFocused] = useState(false); // UI-only: gold focus ring on the profile username input
   const [activityLevel, setActivityLevel] = useState('');
   const [goal, setGoal] = useState('');
   const [calorieModifier, setCalorieModifier] = useState(0);
@@ -596,14 +601,38 @@ export default function OnboardingScreen({ navigation }) {
     const heightIn = profile.height_in || 8;
     const weightLbs = profile.weight_lbs || 154;
 
-    // Convert display values based on units
-    const displayHeight = units === 'imperial'
-      ? `${heightFt}'${heightIn}"`
-      : `${profile.height || 170} cm`;
-
-    const displayWeight = units === 'imperial'
-      ? `${weightLbs} lbs`
-      : `${profile.weight || 70} kg`;
+    // Unit switch — identical conversion logic to the old Switch's
+    // onValueChange (value=true → imperial). The Chips below guard so this
+    // only fires on an actual change, matching Switch semantics.
+    const handleUnitsChange = (value) => {
+      setUnits(value ? 'imperial' : 'metric');
+      // Convert values when switching
+      if (value) {
+        // Switching to imperial - convert from metric
+        const currentWeightKg = parseFloat(profile.weight || 70);
+        const currentHeightCm = parseFloat(profile.height || 170);
+        const weightLbs = MacroCalculatorService.kgToLbs(currentWeightKg);
+        const { ft, inches } = MacroCalculatorService.cmToFtIn(currentHeightCm);
+        setProfile({
+          ...profile,
+          weight_lbs: Math.round(weightLbs).toString(),
+          height_ft: ft.toString(),
+          height_in: inches.toString()
+        });
+      } else {
+        // Switching to metric - convert from imperial
+        const currentWeightLbs = parseFloat(profile.weight_lbs || weightLbs);
+        const currentHeightFt = parseInt(profile.height_ft || heightFt);
+        const currentHeightIn = parseInt(profile.height_in || heightIn);
+        const weightKg = MacroCalculatorService.lbsToKg(currentWeightLbs);
+        const heightCm = MacroCalculatorService.ftInToCm(currentHeightFt, currentHeightIn);
+        setProfile({
+          ...profile,
+          weight: weightKg.toFixed(1),
+          height: Math.round(heightCm).toString()
+        });
+      }
+    };
 
     const handleProfileNext = async () => {
       const { data } = await supabase.auth.getUser();
@@ -668,308 +697,171 @@ export default function OnboardingScreen({ navigation }) {
     };
 
     return (
-      <KeyboardAvoidingView
-        style={{ flex: 1, backgroundColor: '#1A1A1A' }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      <StepShell
+        stepIndex={step}
+        totalSteps={steps.length}
+        coachLine="Tell me about you — I'll calibrate everything to your body."
+        title="Profile"
+        onNext={handleProfileNext}
+        onBack={() => setStep(step - 1)}
+        nextDisabled={!isGenderSelected}
       >
-      <ScrollView
-        contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 24, backgroundColor: '#1A1A1A' }}
-        keyboardShouldPersistTaps="handled"
-      >
-        <Text style={{ fontSize: 20, fontWeight: '700', marginBottom: 16, color: '#F5F5F5' }}>Profile</Text>
-
-        {/* Unit Toggle */}
-        <View style={{ width: '100%', marginBottom: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
-          <Text style={{ marginRight: 12, fontWeight: '600', color: units === 'metric' ? '#D4AF37' : '#64748b' }}>Metric</Text>
-          <Switch
-            value={units === 'imperial'}
-            onValueChange={(value) => {
-              setUnits(value ? 'imperial' : 'metric');
-              // Convert values when switching
-              if (value) {
-                // Switching to imperial - convert from metric
-                const currentWeightKg = parseFloat(profile.weight || 70);
-                const currentHeightCm = parseFloat(profile.height || 170);
-                const weightLbs = MacroCalculatorService.kgToLbs(currentWeightKg);
-                const { ft, inches } = MacroCalculatorService.cmToFtIn(currentHeightCm);
-                setProfile({
-                  ...profile,
-                  weight_lbs: Math.round(weightLbs).toString(),
-                  height_ft: ft.toString(),
-                  height_in: inches.toString()
-                });
-              } else {
-                // Switching to metric - convert from imperial
-                const currentWeightLbs = parseFloat(profile.weight_lbs || weightLbs);
-                const currentHeightFt = parseInt(profile.height_ft || heightFt);
-                const currentHeightIn = parseInt(profile.height_in || heightIn);
-                const weightKg = MacroCalculatorService.lbsToKg(currentWeightLbs);
-                const heightCm = MacroCalculatorService.ftInToCm(currentHeightFt, currentHeightIn);
-                setProfile({
-                  ...profile,
-                  weight: weightKg.toFixed(1),
-                  height: Math.round(heightCm).toString()
-                });
-              }
-            }}
-            trackColor={{ false: '#e2e8f0', true: '#D4AF37' }}
-            thumbColor="#fff"
-          />
-          <Text style={{ marginLeft: 12, fontWeight: '600', color: units === 'imperial' ? '#D4AF37' : '#64748b' }}>Imperial</Text>
+        {/* Units toggle */}
+        <View style={profileStyles.section}>
+          <Text style={profileStyles.fieldLabel}>Units</Text>
+          <View style={profileStyles.chipRow}>
+            <Chip
+              label="Metric"
+              selected={units === 'metric'}
+              onPress={() => units !== 'metric' && handleUnitsChange(false)}
+            />
+            <Chip
+              label="Imperial"
+              selected={units === 'imperial'}
+              onPress={() => units !== 'imperial' && handleUnitsChange(true)}
+            />
+          </View>
         </View>
 
-        {/* Username Input */}
-        <View style={{ width: '100%', marginBottom: 20 }}>
-          <Text style={{ alignSelf: 'flex-start', marginBottom: 8, fontWeight: '600', fontSize: 16, color: '#F5F5F5' }}>Username</Text>
+        {/* Username */}
+        <View style={profileStyles.section}>
+          <Text style={profileStyles.fieldLabel}>Username</Text>
           <TextInput
             placeholder="Choose your username"
             placeholderTextColor="#AAAAAA"
             value={profile.username}
             onChangeText={text => setProfile({ ...profile, username: text })}
-            style={{ width: '100%', borderWidth: 1, borderColor: '#404040', borderRadius: 8, padding: 12, fontSize: 16, backgroundColor: '#2A2A2A', color: '#F5F5F5' }}
+            style={[profileStyles.input, usernameFocused && profileStyles.inputFocused]}
+            onFocus={() => setUsernameFocused(true)}
+            onBlur={() => setUsernameFocused(false)}
             autoCapitalize="none"
             autoCorrect={false}
           />
         </View>
 
-        {/* Age Slider */}
-        <View style={{ width: '100%', marginBottom: 20 }}>
-          <Text style={{ alignSelf: 'flex-start', marginBottom: 8, fontWeight: '600', fontSize: 16, color: '#F5F5F5' }}>Age: {profile.age || 25}</Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <TouchableOpacity
-              onPress={() => {
-                const current = parseInt(profile.age || 25);
-                if (current > 16) {
-                  setProfile({ ...profile, age: (current - 1).toString() });
-                }
-              }}
-              style={{
-                width: 40,
-                height: 40,
-                borderRadius: 20,
-                backgroundColor: '#D4AF37',
-                justifyContent: 'center',
-                alignItems: 'center'
-              }}
-            >
-              <Text style={{ color: '#fff', fontSize: 20, fontWeight: '700' }}>-</Text>
-            </TouchableOpacity>
-            <Slider
-              style={{ flex: 1, height: 40 }}
-              minimumValue={16}
-              maximumValue={80}
-              step={1}
-              value={parseInt(profile.age) || 25}
-              onValueChange={val => setProfile({ ...profile, age: val.toString() })}
-              minimumTrackTintColor="#D4AF37"
-              maximumTrackTintColor="#e2e8f0"
-              thumbTintColor="#D4AF37"
-            />
-            <TouchableOpacity
-              onPress={() => {
-                const current = parseInt(profile.age || 25);
-                if (current < 80) {
-                  setProfile({ ...profile, age: (current + 1).toString() });
-                }
-              }}
-              style={{
-                width: 40,
-                height: 40,
-                borderRadius: 20,
-                backgroundColor: '#D4AF37',
-                justifyContent: 'center',
-                alignItems: 'center'
-              }}
-            >
-              <Text style={{ color: '#fff', fontSize: 20, fontWeight: '700' }}>+</Text>
-            </TouchableOpacity>
-          </View>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
-            <Text style={{ fontSize: 12, color: '#AAAAAA' }}>16</Text>
-            <Text style={{ fontSize: 12, color: '#AAAAAA' }}>80</Text>
+        {/* Age */}
+        <View style={profileStyles.section}>
+          <Text style={profileStyles.fieldLabel}>Age</Text>
+          <Stepper
+            value={parseInt(profile.age) || 25}
+            onChange={val => setProfile({ ...profile, age: val.toString() })}
+            min={16}
+            max={80}
+            step={1}
+            slider={{ min: 16, max: 80, step: 1 }}
+          />
+        </View>
+
+        {/* Gender */}
+        <View style={profileStyles.section}>
+          <Text style={profileStyles.fieldLabel}>Gender</Text>
+          <View style={profileStyles.chipRow}>
+            {genderOptions.map(opt => (
+              <Chip
+                key={opt}
+                label={opt}
+                selected={profile.gender === opt.toLowerCase()}
+                onPress={() => setProfile({ ...profile, gender: opt.toLowerCase() })}
+              />
+            ))}
           </View>
         </View>
 
-        {/* Gender Button Group */}
-        <View style={{ flexDirection: 'row', marginBottom: 20 }}>
-          {genderOptions.map(opt => (
-            <TouchableOpacity
-              key={opt}
-              style={{
-                paddingHorizontal: 16,
-                paddingVertical: 8,
-                borderRadius: 20,
-                backgroundColor: profile.gender === opt.toLowerCase() ? '#D4AF37' : '#2A2A2A',
-                borderWidth: 1,
-                borderColor: profile.gender === opt.toLowerCase() ? '#D4AF37' : '#404040',
-                marginRight: 8,
-              }}
-              onPress={() => setProfile({ ...profile, gender: opt.toLowerCase() })}
-            >
-              <Text style={{ color: profile.gender === opt.toLowerCase() ? '#fff' : '#F5F5F5', fontWeight: '600' }}>{opt}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        {/* Height Input */}
+        {/* Height */}
         {
           units === 'metric' ? (
-            <View style={{ width: '100%', marginBottom: 20 }}>
-              <Text style={{ alignSelf: 'flex-start', marginBottom: 8, fontWeight: '600', fontSize: 16, color: '#F5F5F5' }}>Height: {profile.height || 170} cm</Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                <TouchableOpacity
-                  onPress={() => {
-                    const current = parseInt(profile.height || 170);
-                    if (current > 120) {
-                      setProfile({ ...profile, height: (current - 1).toString() });
-                    }
-                  }}
-                  style={{
-                    width: 40,
-                    height: 40,
-                    borderRadius: 20,
-                    backgroundColor: '#D4AF37',
-                    justifyContent: 'center',
-                    alignItems: 'center'
-                  }}
-                >
-                  <Text style={{ color: '#fff', fontSize: 20, fontWeight: '700' }}>-</Text>
-                </TouchableOpacity>
-                <Slider
-                  style={{ flex: 1, height: 40 }}
-                  minimumValue={120}
-                  maximumValue={220}
-                  step={1}
-                  value={parseInt(profile.height) || 170}
-                  onValueChange={val => setProfile({ ...profile, height: val.toString() })}
-                  minimumTrackTintColor="#D4AF37"
-                  maximumTrackTintColor="#e2e8f0"
-                  thumbTintColor="#D4AF37"
-                />
-                <TouchableOpacity
-                  onPress={() => {
-                    const current = parseInt(profile.height || 170);
-                    if (current < 220) {
-                      setProfile({ ...profile, height: (current + 1).toString() });
-                    }
-                  }}
-                  style={{
-                    width: 40,
-                    height: 40,
-                    borderRadius: 20,
-                    backgroundColor: '#D4AF37',
-                    justifyContent: 'center',
-                    alignItems: 'center'
-                  }}
-                >
-                  <Text style={{ color: '#fff', fontSize: 20, fontWeight: '700' }}>+</Text>
-                </TouchableOpacity>
-              </View>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
-                <Text style={{ fontSize: 12, color: '#AAAAAA' }}>120 cm</Text>
-                <Text style={{ fontSize: 12, color: '#AAAAAA' }}>220 cm</Text>
-              </View>
+            <View style={profileStyles.section}>
+              <Text style={profileStyles.fieldLabel}>Height</Text>
+              <Stepper
+                value={parseInt(profile.height) || 170}
+                onChange={val => setProfile({ ...profile, height: val.toString() })}
+                min={120}
+                max={220}
+                step={1}
+                slider={{ min: 120, max: 220, step: 1 }}
+                format={v => `${v} cm`}
+              />
             </View>
           ) : (
-            <View style={{ width: '100%', marginBottom: 20 }}>
-              <Text style={{ alignSelf: 'flex-start', marginBottom: 8, fontWeight: '600', fontSize: 16, color: '#F5F5F5' }}>Height</Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ marginBottom: 4, fontSize: 14, color: '#AAAAAA' }}>Feet</Text>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <TouchableOpacity
+            <View style={profileStyles.section}>
+              <Text style={profileStyles.fieldLabel}>Height</Text>
+              <View style={profileStyles.ftInRow}>
+                <View style={profileStyles.ftInCol}>
+                  <Text style={profileStyles.ftInLabel}>Feet</Text>
+                  <View style={profileStyles.ftInControls}>
+                    <PressableScale
+                      style={profileStyles.miniButton}
                       onPress={() => {
                         const current = parseInt(profile.height_ft || heightFt);
                         if (current > 3) {
                           setProfile({ ...profile, height_ft: (current - 1).toString() });
                         }
                       }}
-                      style={{
-                        width: 32,
-                        height: 32,
-                        borderRadius: 16,
-                        backgroundColor: '#D4AF37',
-                        justifyContent: 'center',
-                        alignItems: 'center'
-                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="Decrease feet"
                     >
-                      <Text style={{ color: '#fff', fontSize: 16, fontWeight: '700' }}>-</Text>
-                    </TouchableOpacity>
+                      <Text style={profileStyles.miniGlyph}>−</Text>
+                    </PressableScale>
                     <TextInput
-                      style={{ flex: 1, borderWidth: 1, borderColor: '#404040', borderRadius: 8, padding: 12, fontSize: 16, textAlign: 'center', backgroundColor: '#2A2A2A', color: '#F5F5F5' }}
+                      style={profileStyles.ftInInput}
                       value={profile.height_ft || heightFt.toString()}
                       onChangeText={text => setProfile({ ...profile, height_ft: text })}
                       keyboardType="numeric"
                       placeholder="5"
                       placeholderTextColor="#AAAAAA"
                     />
-                    <TouchableOpacity
+                    <PressableScale
+                      style={profileStyles.miniButton}
                       onPress={() => {
                         const current = parseInt(profile.height_ft || heightFt);
                         if (current < 8) {
                           setProfile({ ...profile, height_ft: (current + 1).toString() });
                         }
                       }}
-                      style={{
-                        width: 32,
-                        height: 32,
-                        borderRadius: 16,
-                        backgroundColor: '#D4AF37',
-                        justifyContent: 'center',
-                        alignItems: 'center'
-                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="Increase feet"
                     >
-                      <Text style={{ color: '#fff', fontSize: 16, fontWeight: '700' }}>+</Text>
-                    </TouchableOpacity>
+                      <Text style={profileStyles.miniGlyph}>+</Text>
+                    </PressableScale>
                   </View>
                 </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ marginBottom: 4, fontSize: 14, color: '#AAAAAA' }}>Inches</Text>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <TouchableOpacity
+                <View style={profileStyles.ftInCol}>
+                  <Text style={profileStyles.ftInLabel}>Inches</Text>
+                  <View style={profileStyles.ftInControls}>
+                    <PressableScale
+                      style={profileStyles.miniButton}
                       onPress={() => {
                         const current = parseInt(profile.height_in || heightIn);
                         if (current > 0) {
                           setProfile({ ...profile, height_in: (current - 1).toString() });
                         }
                       }}
-                      style={{
-                        width: 32,
-                        height: 32,
-                        borderRadius: 16,
-                        backgroundColor: '#D4AF37',
-                        justifyContent: 'center',
-                        alignItems: 'center'
-                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="Decrease inches"
                     >
-                      <Text style={{ color: '#fff', fontSize: 16, fontWeight: '700' }}>-</Text>
-                    </TouchableOpacity>
+                      <Text style={profileStyles.miniGlyph}>−</Text>
+                    </PressableScale>
                     <TextInput
-                      style={{ flex: 1, borderWidth: 1, borderColor: '#404040', borderRadius: 8, padding: 12, fontSize: 16, textAlign: 'center', backgroundColor: '#2A2A2A', color: '#F5F5F5' }}
+                      style={profileStyles.ftInInput}
                       value={profile.height_in || heightIn.toString()}
                       onChangeText={text => setProfile({ ...profile, height_in: text })}
                       keyboardType="numeric"
                       placeholder="8"
                       placeholderTextColor="#AAAAAA"
                     />
-                    <TouchableOpacity
+                    <PressableScale
+                      style={profileStyles.miniButton}
                       onPress={() => {
                         const current = parseInt(profile.height_in || heightIn);
                         if (current < 11) {
                           setProfile({ ...profile, height_in: (current + 1).toString() });
                         }
                       }}
-                      style={{
-                        width: 32,
-                        height: 32,
-                        borderRadius: 16,
-                        backgroundColor: '#D4AF37',
-                        justifyContent: 'center',
-                        alignItems: 'center'
-                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="Increase inches"
                     >
-                      <Text style={{ color: '#fff', fontSize: 16, fontWeight: '700' }}>+</Text>
-                    </TouchableOpacity>
+                      <Text style={profileStyles.miniGlyph}>+</Text>
+                    </PressableScale>
                   </View>
                 </View>
               </View>
@@ -977,137 +869,38 @@ export default function OnboardingScreen({ navigation }) {
           )
         }
 
-        {/* Weight Input */}
+        {/* Weight */}
         {
           units === 'metric' ? (
-            <View style={{ width: '100%', marginBottom: 20 }}>
-              <Text style={{ alignSelf: 'flex-start', marginBottom: 8, fontWeight: '600', fontSize: 16, color: '#F5F5F5' }}>Weight: {profile.weight || 70} kg</Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                <TouchableOpacity
-                  onPress={() => {
-                    const current = parseInt(profile.weight || 70);
-                    if (current > 40) {
-                      setProfile({ ...profile, weight: (current - 1).toString() });
-                    }
-                  }}
-                  style={{
-                    width: 40,
-                    height: 40,
-                    borderRadius: 20,
-                    backgroundColor: '#D4AF37',
-                    justifyContent: 'center',
-                    alignItems: 'center'
-                  }}
-                >
-                  <Text style={{ color: '#fff', fontSize: 20, fontWeight: '700' }}>-</Text>
-                </TouchableOpacity>
-                <Slider
-                  style={{ flex: 1, height: 40 }}
-                  minimumValue={40}
-                  maximumValue={200}
-                  step={1}
-                  value={parseInt(profile.weight) || 70}
-                  onValueChange={val => setProfile({ ...profile, weight: val.toString() })}
-                  minimumTrackTintColor="#D4AF37"
-                  maximumTrackTintColor="#e2e8f0"
-                  thumbTintColor="#D4AF37"
-                />
-                <TouchableOpacity
-                  onPress={() => {
-                    const current = parseInt(profile.weight || 70);
-                    if (current < 200) {
-                      setProfile({ ...profile, weight: (current + 1).toString() });
-                    }
-                  }}
-                  style={{
-                    width: 40,
-                    height: 40,
-                    borderRadius: 20,
-                    backgroundColor: '#D4AF37',
-                    justifyContent: 'center',
-                    alignItems: 'center'
-                  }}
-                >
-                  <Text style={{ color: '#fff', fontSize: 20, fontWeight: '700' }}>+</Text>
-                </TouchableOpacity>
-              </View>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
-                <Text style={{ fontSize: 12, color: '#AAAAAA' }}>40 kg</Text>
-                <Text style={{ fontSize: 12, color: '#AAAAAA' }}>200 kg</Text>
-              </View>
+            <View style={profileStyles.section}>
+              <Text style={profileStyles.fieldLabel}>Weight</Text>
+              <Stepper
+                value={parseInt(profile.weight) || 70}
+                onChange={val => setProfile({ ...profile, weight: val.toString() })}
+                min={40}
+                max={200}
+                step={1}
+                slider={{ min: 40, max: 200, step: 1 }}
+                format={v => `${v} kg`}
+              />
             </View>
           ) : (
-            <View style={{ width: '100%', marginBottom: 20 }}>
-              <Text style={{ alignSelf: 'flex-start', marginBottom: 8, fontWeight: '600', fontSize: 16, color: '#F5F5F5' }}>Weight: {profile.weight_lbs || weightLbs} lbs</Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                <TouchableOpacity
-                  onPress={() => {
-                    const current = parseInt(profile.weight_lbs || weightLbs);
-                    if (current > 88) {
-                      setProfile({ ...profile, weight_lbs: (current - 1).toString() });
-                    }
-                  }}
-                  style={{
-                    width: 40,
-                    height: 40,
-                    borderRadius: 20,
-                    backgroundColor: '#D4AF37',
-                    justifyContent: 'center',
-                    alignItems: 'center'
-                  }}
-                >
-                  <Text style={{ color: '#fff', fontSize: 20, fontWeight: '700' }}>-</Text>
-                </TouchableOpacity>
-                <Slider
-                  style={{ flex: 1, height: 40 }}
-                  minimumValue={88}
-                  maximumValue={440}
-                  step={1}
-                  value={parseInt(profile.weight_lbs || weightLbs)}
-                  onValueChange={val => setProfile({ ...profile, weight_lbs: val.toString() })}
-                  minimumTrackTintColor="#D4AF37"
-                  maximumTrackTintColor="#e2e8f0"
-                  thumbTintColor="#D4AF37"
-                />
-                <TouchableOpacity
-                  onPress={() => {
-                    const current = parseInt(profile.weight_lbs || weightLbs);
-                    if (current < 440) {
-                      setProfile({ ...profile, weight_lbs: (current + 1).toString() });
-                    }
-                  }}
-                  style={{
-                    width: 40,
-                    height: 40,
-                    borderRadius: 20,
-                    backgroundColor: '#D4AF37',
-                    justifyContent: 'center',
-                    alignItems: 'center'
-                  }}
-                >
-                  <Text style={{ color: '#fff', fontSize: 20, fontWeight: '700' }}>+</Text>
-                </TouchableOpacity>
-              </View>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
-                <Text style={{ fontSize: 12, color: '#AAAAAA' }}>88 lbs</Text>
-                <Text style={{ fontSize: 12, color: '#AAAAAA' }}>440 lbs</Text>
-              </View>
+            <View style={profileStyles.section}>
+              <Text style={profileStyles.fieldLabel}>Weight</Text>
+              <Stepper
+                value={parseInt(profile.weight_lbs || weightLbs)}
+                onChange={val => setProfile({ ...profile, weight_lbs: val.toString() })}
+                min={88}
+                max={440}
+                step={1}
+                slider={{ min: 88, max: 440, step: 1 }}
+                format={v => `${v} lbs`}
+              />
             </View>
           )
         }
 
-        <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 8 }}>
-          <TouchableOpacity
-            style={isGenderSelected ? nextButtonStyle : { ...nextButtonStyle, backgroundColor: '#e2e8f0' }}
-            onPress={isGenderSelected ? handleProfileNext : undefined}
-            disabled={!isGenderSelected}
-          >
-            <Text style={{ ...nextButtonText, color: isGenderSelected ? '#fff' : '#64748b' }}>Next</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={backButtonStyle} onPress={() => setStep(step - 1)}><Text style={backButtonText}>Back</Text></TouchableOpacity>
-        </View>
-      </ScrollView >
-      </KeyboardAvoidingView>
+      </StepShell>
     );
   }
   if (steps[step] === 'activity') {
@@ -1802,6 +1595,88 @@ const backButtonText = {
   fontSize: 16,
   letterSpacing: 0.5,
 };
+
+// Profile step (StepShell conversion) — dark-only palette matching the
+// onboarding kit (components/onboarding/*); spacing/type/radius from tokens.
+const P = {
+  card: '#2A2A2A',
+  text: '#F5F5F5',
+  textDim: '#AAAAAA',
+  gold: '#D4AF37',
+  goldInk: '#1A1A1A',
+  hairline: 'rgba(255,255,255,0.08)',
+};
+const profileStyles = StyleSheet.create({
+  section: {
+    marginBottom: space.xl,
+  },
+  fieldLabel: {
+    ...type.label,
+    color: P.textDim,
+    marginBottom: space.sm,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    gap: space.sm,
+  },
+  input: {
+    width: '100%',
+    borderWidth: 1,
+    borderColor: P.hairline,
+    borderRadius: radius.card,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md + 2,
+    fontSize: type.body.fontSize,
+    backgroundColor: P.card,
+    color: P.text,
+  },
+  inputFocused: {
+    borderColor: P.gold,
+  },
+  ftInRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+  },
+  ftInCol: {
+    flex: 1,
+  },
+  ftInLabel: {
+    ...type.caption,
+    color: P.textDim,
+    marginBottom: space.xs,
+  },
+  ftInControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+  },
+  ftInInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: P.hairline,
+    borderRadius: radius.card,
+    padding: space.md,
+    fontSize: type.body.fontSize,
+    textAlign: 'center',
+    backgroundColor: P.card,
+    color: P.text,
+  },
+  miniButton: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.pill,
+    backgroundColor: P.gold,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  miniGlyph: {
+    color: P.goldInk,
+    fontSize: 16,
+    fontWeight: '700',
+    lineHeight: 20,
+  },
+});
 
 // Styles for the auth screen
 const styles = StyleSheet.create({
