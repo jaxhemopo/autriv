@@ -13,11 +13,21 @@
 //   3. await showPaywall(false)   (non-closable — they must choose)
 //   4. navigation.replace('LiabilityWaiver')
 //
+// "Talk it through with your coach" (quiet row above the CTA) does NOT
+// complete onboarding: it navigates to the Coach root route with a seed
+// that prefills the composer (CoachScreen reads route.params.seed once on
+// mount, never auto-sends). The reveal screen stays in the stack, so the
+// coach's back chevron returns here and "Let's go" still finishes the flow.
+// Rationale: LiabilityWaiver's onward routing is an App.js render callback
+// (onAccept → replace('MainTabs')), so a post-waiver destination cannot be
+// intercepted from this file alone.
+//
 // Dark-only palette matching the onboarding kit; staggered fade+slide
 // entrances via plain shared values (no `entering=` — repo convention).
 import React, { useEffect, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -62,11 +72,11 @@ function FadeSlideIn({ delay = 0, style, children }) {
 }
 
 // Countdown chip text from the goal deadline. Open-ended archetype (or no
-// deadline) reads as a build-week-by-week line instead of a countdown.
+// deadline) yields open:true — no countdown chip, sub-line carries the tone.
 function goalCountdown(goal) {
   if (!goal) return { open: false, text: null };
   if (goal.archetype === 'open' || !goal.deadline) {
-    return { open: true, text: 'Open-ended — we build week by week' };
+    return { open: true, text: null };
   }
   const deadline = new Date(goal.deadline);
   if (isNaN(deadline.getTime())) return { open: false, text: null };
@@ -74,6 +84,30 @@ function goalCountdown(goal) {
   if (days <= 0) return { open: false, text: 'due' };
   if (days >= 14) return { open: false, text: `${Math.floor(days / 7)}w to go` };
   return { open: false, text: `${days}d` };
+}
+
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// "17 Aug" from an ISO-ish deadline; null when unparseable.
+function formatDeadlineDate(deadline) {
+  if (!deadline) return null;
+  const d = new Date(deadline);
+  if (isNaN(d.getTime())) return null;
+  return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}`;
+}
+
+// Archetype-aware sub-line under the goal hero.
+function goalSubLine(goal, hasDeadlineChip) {
+  const a = goal?.archetype;
+  if (a === 'event') return 'Everything below builds toward this date.';
+  if (a === 'target') return 'We chase the number, week by week.';
+  if (a === 'timeframe' || a === 'open') {
+    return 'Open-ended — we progress week by week and review as we go.';
+  }
+  // Unknown archetype: lean on whether a real date is on the board.
+  return hasDeadlineChip
+    ? 'Everything below builds toward this date.'
+    : 'Open-ended — we progress week by week and review as we go.';
 }
 
 function titleCase(s) {
@@ -98,7 +132,23 @@ export default function PlanRevealScreen({ navigation, route }) {
   const hasToday = !!(todayCard && todayCard.title);
   const hasAnything = hasGoal || hasPhase || hasSplit || hasRationale || hasToday;
 
+  // Goal hero pieces: metric/target meta, deadline chip (date + countdown).
   const countdown = goalCountdown(goal);
+  const deadlineDate = countdown.open ? null : formatDeadlineDate(goal?.deadline);
+  const deadlineChipText = deadlineDate
+    ? [deadlineDate, countdown.text].filter(Boolean).join(' · ')
+    : null;
+  const metricTarget = [goal?.metric, goal?.target]
+    .filter((v) => v != null && String(v).trim().length > 0)
+    .map((v) => String(v).trim())
+    .join(' · ');
+
+  // Phase bar: only when length_weeks is a usable positive number.
+  const lengthWeeks = Number(program?.length_weeks);
+  const hasPhaseBar = Number.isFinite(lengthWeeks) && lengthWeeks > 0;
+  const weekOneWidth = hasPhaseBar
+    ? `${Math.min(100, Math.max(6, Math.round(100 / lengthWeeks)))}%`
+    : '0%';
 
   // Stagger: header first, then each visible section ~80ms apart, CTA last.
   let order = 0;
@@ -145,6 +195,30 @@ export default function PlanRevealScreen({ navigation, route }) {
     }
   };
 
+  // Seed the coach composer with a review prompt built from whatever plan
+  // fields exist. CoachScreen prefills — the athlete sends it themselves.
+  const buildCoachSeed = () => {
+    const bits = [];
+    if (program?.phase_name) bits.push(titleCase(program.phase_name));
+    if (Number.isFinite(lengthWeeks) && lengthWeeks > 0) bits.push(`${lengthWeeks} weeks`);
+    if (split.length > 0) {
+      bits.push(`${split.length}-day split (${split.map(titleCase).join(' / ')})`);
+    }
+    const intro = bits.length > 0
+      ? `I just got my plan — ${bits.join(', ')}. Can we go over it?`
+      : 'I just got my plan. Can we go over it?';
+    const goalBit = hasGoal ? ` I want to check: ${goal.text}.` : '';
+    return `${intro}${goalBit} Anything you'd flag or adjust before I start?`;
+  };
+
+  // Review path: does NOT complete onboarding. Coach is a root route that
+  // only needs a session; this screen stays in the stack so the coach's
+  // back chevron lands back here and "Let's go" still finishes.
+  const handleCoachReview = () => {
+    if (finishing) return; // shared guard with the CTA
+    navigation.navigate('Coach', { seed: buildCoachSeed(), fromPlanReveal: true });
+  };
+
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
       <ScrollView
@@ -158,16 +232,22 @@ export default function PlanRevealScreen({ navigation, route }) {
         </FadeSlideIn>
 
         {hasGoal && (
-          <FadeSlideIn delay={nextDelay()} style={styles.card}>
-            <Text style={styles.sectionLabel}>GOAL</Text>
+          <FadeSlideIn delay={nextDelay()} style={[styles.card, styles.goalCard]}>
+            <Text style={styles.goalKicker}>THE GOAL</Text>
             <Text style={styles.goalText}>{goal.text}</Text>
-            {countdown.open ? (
-              <Text style={styles.openEnded}>{countdown.text}</Text>
-            ) : countdown.text ? (
-              <View style={styles.chipGold}>
-                <Text style={styles.chipGoldText}>{countdown.text}</Text>
+            {(metricTarget.length > 0 || deadlineChipText) && (
+              <View style={styles.goalMetaRow}>
+                {metricTarget.length > 0 && (
+                  <Text style={styles.goalMetric}>{metricTarget}</Text>
+                )}
+                {!!deadlineChipText && (
+                  <View style={styles.chipGold}>
+                    <Text style={styles.chipGoldText}>{deadlineChipText}</Text>
+                  </View>
+                )}
               </View>
-            ) : null}
+            )}
+            <Text style={styles.goalSubLine}>{goalSubLine(goal, !!deadlineChipText)}</Text>
           </FadeSlideIn>
         )}
 
@@ -182,6 +262,21 @@ export default function PlanRevealScreen({ navigation, route }) {
                 .filter(Boolean)
                 .join(' · ')}
             </Text>
+            {hasPhaseBar && (
+              <View style={styles.phaseBarWrap}>
+                <View style={styles.phaseTrack}>
+                  <View style={[styles.phaseTrackFill, { width: weekOneWidth }]} />
+                </View>
+                <View style={styles.phaseBarLabels}>
+                  <Text style={styles.phaseBarWeek}>Week 1</Text>
+                  {!!program.phase_name && (
+                    <Text style={styles.phaseBarName} numberOfLines={1}>
+                      {titleCase(program.phase_name)}
+                    </Text>
+                  )}
+                </View>
+              </View>
+            )}
             {!!program.block_intent && (
               <Text style={styles.phaseIntent}>{program.block_intent}</Text>
             )}
@@ -190,13 +285,26 @@ export default function PlanRevealScreen({ navigation, route }) {
 
         {hasSplit && (
           <FadeSlideIn delay={nextDelay()} style={styles.card}>
-            <Text style={styles.sectionLabel}>SPLIT</Text>
+            <Text style={styles.sectionLabel}>SPLIT · YOUR WEEK</Text>
             <View style={styles.chipRow}>
-              {split.map((focus, i) => (
-                <View key={`${focus}-${i}`} style={styles.chip}>
-                  <Text style={styles.chipText}>{titleCase(focus)}</Text>
-                </View>
-              ))}
+              {split.map((focus, i) => {
+                const isToday = hasToday && i === 0;
+                return (
+                  <View key={`${focus}-${i}`} style={[styles.chip, isToday && styles.chipToday]}>
+                    <Text style={styles.chipDayLabel}>{`Day ${i + 1}`}</Text>
+                    <View style={styles.chipFocusRow}>
+                      <Text style={[styles.chipText, isToday && styles.chipTextToday]}>
+                        {titleCase(focus)}
+                      </Text>
+                      {isToday && (
+                        <View style={styles.todayTag}>
+                          <Text style={styles.todayTagText}>TODAY</Text>
+                        </View>
+                      )}
+                    </View>
+                  </View>
+                );
+              })}
             </View>
           </FadeSlideIn>
         )}
@@ -211,16 +319,16 @@ export default function PlanRevealScreen({ navigation, route }) {
         {hasToday && (
           <FadeSlideIn delay={nextDelay()} style={styles.card}>
             <Text style={styles.sectionLabel}>TODAY</Text>
-            <Text style={styles.todayText}>
-              {[
-                `First session: ${todayCard.title}`,
-                todayCard.type ? titleCase(todayCard.type) : null,
-                typeof todayCard.exercises_count === 'number'
-                  ? `${todayCard.exercises_count} exercises`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
+            {!!todayCard.type && (
+              <View style={styles.todayTypeChip}>
+                <Text style={styles.todayTypeChipText}>{titleCase(todayCard.type)}</Text>
+              </View>
+            )}
+            <Text style={styles.todayTitle}>{todayCard.title}</Text>
+            <Text style={styles.todaySub}>
+              {typeof todayCard.exercises_count === 'number'
+                ? `${todayCard.exercises_count} exercises · ready on your Today page`
+                : 'Ready on your Today page'}
             </Text>
           </FadeSlideIn>
         )}
@@ -236,6 +344,18 @@ export default function PlanRevealScreen({ navigation, route }) {
       </ScrollView>
 
       <FadeSlideIn delay={nextDelay()} style={styles.footer}>
+        <PressableScale
+          style={[styles.reviewRow, finishing && styles.ctaDisabled]}
+          onPress={handleCoachReview}
+          hapticStyle="light"
+          disabled={finishing}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: !!finishing }}
+        >
+          <Ionicons name="chatbubble-ellipses-outline" size={17} color={P.textDim} />
+          <Text style={styles.reviewRowText}>Talk it through with your coach</Text>
+          <Ionicons name="chevron-forward" size={15} color={P.textDim} />
+        </PressableScale>
         <PressableScale
           style={[styles.cta, finishing && styles.ctaDisabled]}
           onPress={handleLetsGo}
@@ -293,17 +413,42 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     marginBottom: space.sm,
   },
-  goalText: {
-    ...type.heading,
-    color: P.text,
-    lineHeight: 24,
+  // ── Goal hero ──
+  goalCard: {
+    padding: space.xl,
+    marginBottom: space.lg,
   },
-  openEnded: {
+  goalKicker: {
+    ...type.caption,
+    fontWeight: '700',
+    color: P.gold,
+    letterSpacing: 1.2,
+    textTransform: 'uppercase',
+    marginBottom: space.sm,
+  },
+  goalText: {
+    ...type.title,
+    color: P.text,
+    lineHeight: 30,
+  },
+  goalMetaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: space.sm,
+    marginTop: space.md,
+  },
+  goalMetric: {
+    ...type.label,
+    color: P.text,
+    letterSpacing: 0.4,
+  },
+  goalSubLine: {
     ...type.caption,
     fontSize: 13,
     color: P.textDim,
     fontStyle: 'italic',
-    marginTop: space.sm,
+    marginTop: space.md,
   },
   chipGold: {
     alignSelf: 'flex-start',
@@ -311,7 +456,6 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
     paddingHorizontal: space.md,
     paddingVertical: space.xs + 1,
-    marginTop: space.sm,
   },
   chipGoldText: {
     ...type.caption,
@@ -319,17 +463,56 @@ const styles = StyleSheet.create({
     color: P.goldInk,
     letterSpacing: 0.4,
   },
+  // ── Phase ──
   phaseTitle: {
     ...type.heading,
     color: P.gold,
+  },
+  phaseBarWrap: {
+    marginTop: space.md,
+  },
+  phaseTrack: {
+    height: 3,
+    borderRadius: radius.pill,
+    backgroundColor: P.hairline,
+    overflow: 'hidden',
+  },
+  phaseTrackFill: {
+    height: 3,
+    borderRadius: radius.pill,
+    backgroundColor: P.gold,
+  },
+  phaseBarLabels: {
+    marginTop: space.xs + 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  phaseBarWeek: {
+    ...type.caption,
+    fontSize: 11,
+    fontWeight: '700',
+    color: P.gold,
+    letterSpacing: 0.6,
+    position: 'absolute',
+    left: 0,
+    top: space.xs + 2,
+  },
+  phaseBarName: {
+    ...type.caption,
+    fontSize: 11,
+    color: P.textDim,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    maxWidth: '60%',
   },
   phaseIntent: {
     ...type.label,
     fontWeight: '400',
     color: P.text,
     lineHeight: 20,
-    marginTop: space.xs + 2,
+    marginTop: space.md,
   },
+  // ── Split ──
   chipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -339,9 +522,26 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: P.hairline,
     backgroundColor: P.bg,
-    borderRadius: radius.pill,
+    borderRadius: radius.card,
     paddingHorizontal: space.md,
-    paddingVertical: space.xs + 2,
+    paddingVertical: space.sm,
+  },
+  chipToday: {
+    borderColor: P.gold,
+  },
+  chipDayLabel: {
+    ...type.caption,
+    fontSize: 10,
+    fontWeight: '700',
+    color: P.textDim,
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+    marginBottom: 2,
+  },
+  chipFocusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs + 2,
   },
   chipText: {
     ...type.caption,
@@ -349,6 +549,22 @@ const styles = StyleSheet.create({
     color: P.text,
     letterSpacing: 0.3,
   },
+  chipTextToday: {
+    fontWeight: '700',
+  },
+  todayTag: {
+    backgroundColor: P.gold,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.xs + 2,
+    paddingVertical: 1,
+  },
+  todayTagText: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: P.goldInk,
+    letterSpacing: 0.8,
+  },
+  // ── Rationale ──
   rationaleCard: {
     borderLeftWidth: 3,
     borderLeftColor: P.gold,
@@ -360,11 +576,34 @@ const styles = StyleSheet.create({
     color: P.text,
     lineHeight: 21,
   },
-  todayText: {
-    ...type.label,
-    fontWeight: '500',
+  // ── Today mini-card ──
+  todayTypeChip: {
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    borderColor: P.gold,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.md,
+    paddingVertical: space.xs,
+    marginBottom: space.sm,
+  },
+  todayTypeChipText: {
+    ...type.caption,
+    fontSize: 11,
+    fontWeight: '700',
+    color: P.gold,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  todayTitle: {
+    ...type.heading,
     color: P.text,
-    lineHeight: 21,
+    lineHeight: 24,
+  },
+  todaySub: {
+    ...type.caption,
+    fontSize: 13,
+    color: P.textDim,
+    marginTop: space.xs + 2,
   },
   fallbackText: {
     ...type.label,
@@ -372,10 +611,24 @@ const styles = StyleSheet.create({
     color: P.text,
     lineHeight: 21,
   },
+  // ── Footer ──
   footer: {
     paddingHorizontal: screenPadding,
     paddingTop: space.md,
     paddingBottom: space.md,
+  },
+  reviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: space.sm,
+    paddingVertical: space.md,
+    marginBottom: space.sm,
+  },
+  reviewRowText: {
+    ...type.label,
+    fontWeight: '500',
+    color: P.textDim,
   },
   cta: {
     backgroundColor: P.gold,
