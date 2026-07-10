@@ -30,6 +30,9 @@ export default function Stepper({
   step = 1,
   format,
   slider,
+  // Opt-in gold value readout (e.g. the training step's live minutes).
+  // Backward-compatible: omitted → readout stays text-colored.
+  accent,
 }) {
   const clamp = (v) => Math.min(max, Math.max(min, v));
   const atMin = value <= min;
@@ -56,7 +59,7 @@ export default function Stepper({
       >
         <Text style={styles.glyph}>−</Text>
       </PressableScale>
-      <Text style={[styles.value, slider && styles.valueLarge]}>{fmt(value)}</Text>
+      <Text style={[styles.value, slider && styles.valueLarge, accent && styles.valueAccent]}>{fmt(value)}</Text>
       <PressableScale
         style={[styles.button, atMax && styles.buttonDim]}
         onPress={increase}
@@ -132,6 +135,9 @@ const styles = StyleSheet.create({
   valueLarge: {
     ...type.title,
     minWidth: 132,
+  },
+  valueAccent: {
+    color: C.gold,
   },
   slider: {
     width: '100%',

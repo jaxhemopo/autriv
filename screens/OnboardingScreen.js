@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, TextInput, Button, TouchableOpacity, Alert, ScrollView, StyleSheet, Linking, Image, Platform, KeyboardAvoidingView } from 'react-native';
+import { View, Text, TextInput, Alert, ScrollView, StyleSheet, Image, Platform, KeyboardAvoidingView } from 'react-native';
 import { supabase } from '../supabaseClient';
 import { Ionicons } from '@expo/vector-icons';
-import Slider from '@react-native-community/slider';
 import { GoogleAuthService } from '../services/GoogleAuthService';
 import { MacroCalculatorService } from '../services/MacroCalculatorService';
 import * as AppleAuthentication from 'expo-apple-authentication';
@@ -13,7 +12,8 @@ import StepTransition from '../components/onboarding/StepTransition';
 import Chip from '../components/onboarding/Chip';
 import Stepper from '../components/onboarding/Stepper';
 import PressableScale from '../components/onboarding/PressableScale';
-import { space, radius, type } from '../theme/tokens';
+import MacroAdjusterRow from '../components/onboarding/MacroAdjusterRow';
+import { space, radius, type, screenPadding } from '../theme/tokens';
 
 const steps = [
   'auth',
@@ -54,6 +54,7 @@ export default function OnboardingScreen({ navigation }) {
   });
   const [units, setUnits] = useState('metric'); // 'metric' or 'imperial'
   const [usernameFocused, setUsernameFocused] = useState(false); // UI-only: gold focus ring on the profile username input
+  const [authFocusField, setAuthFocusField] = useState(null); // UI-only: gold focus ring on the auth inputs ('email' | 'password' | 'confirm')
   const [activityLevel, setActivityLevel] = useState('');
   const [goal, setGoal] = useState('');
   const [calorieModifier, setCalorieModifier] = useState(0);
@@ -514,38 +515,49 @@ export default function OnboardingScreen({ navigation }) {
         <View style={styles.formContainer}>
           <TextInput
             placeholder="Email"
+            placeholderTextColor="#AAAAAA"
             value={email}
             onChangeText={setEmail}
-            style={styles.input}
+            style={[styles.input, authFocusField === 'email' && styles.inputFocused]}
+            onFocus={() => setAuthFocusField('email')}
+            onBlur={() => setAuthFocusField(null)}
             autoCapitalize="none"
             keyboardType="email-address"
           />
           <TextInput
             placeholder="Password"
+            placeholderTextColor="#AAAAAA"
             value={password}
             onChangeText={setPassword}
-            style={styles.input}
+            style={[styles.input, authFocusField === 'password' && styles.inputFocused]}
+            onFocus={() => setAuthFocusField('password')}
+            onBlur={() => setAuthFocusField(null)}
             secureTextEntry
           />
           {authMode === 'signup' && (
             <TextInput
               placeholder="Confirm Password"
+              placeholderTextColor="#AAAAAA"
               value={confirmPassword}
               onChangeText={setConfirmPassword}
-              style={styles.input}
+              style={[styles.input, authFocusField === 'confirm' && styles.inputFocused]}
+              onFocus={() => setAuthFocusField('confirm')}
+              onBlur={() => setAuthFocusField(null)}
               secureTextEntry
             />
           )}
           <Text style={styles.helperText}>Minimum 6 characters</Text>
-          <TouchableOpacity
+          <PressableScale
             style={[styles.primaryButton, loading && styles.disabledButton]}
             onPress={handleAuth}
             disabled={loading}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: !!loading }}
           >
             <Text style={styles.primaryButtonText}>
               {loading ? 'Loading...' : (authMode === 'login' ? 'Login' : 'Sign Up')}
             </Text>
-          </TouchableOpacity>
+          </PressableScale>
         </View>
 
         {/* Divider */}
@@ -567,27 +579,27 @@ export default function OnboardingScreen({ navigation }) {
         )}
 
         {/* Google Sign-In Button */}
-        <TouchableOpacity
-          style={styles.googleButton}
+        <PressableScale
+          style={[styles.googleButton, loading && styles.disabledButton]}
           onPress={handleGoogleSignIn}
           disabled={loading}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: !!loading }}
         >
           <Ionicons name="logo-google" size={20} color="#4285F4" />
           <Text style={styles.googleButtonText}>Continue with Google</Text>
-        </TouchableOpacity>
-
-
+        </PressableScale>
 
         {/* Toggle Auth Mode */}
-        <TouchableOpacity
+        <PressableScale
           onPress={() => setAuthMode(authMode === 'login' ? 'signup' : 'login')}
           style={styles.toggleButton}
-          activeOpacity={0.7}
+          accessibilityRole="button"
         >
           <Text style={styles.toggleButtonText}>
             {authMode === 'login' ? 'No account? Sign Up' : 'Have an account? Login'}
           </Text>
-        </TouchableOpacity>
+        </PressableScale>
       </ScrollView>
       </KeyboardAvoidingView>
     );
@@ -703,7 +715,6 @@ export default function OnboardingScreen({ navigation }) {
         coachLine="Tell me about you — I'll calibrate everything to your body."
         title="Profile"
         onNext={handleProfileNext}
-        onBack={() => setStep(step - 1)}
         nextDisabled={!isGenderSelected}
       >
         {/* Units toggle */}
@@ -905,48 +916,26 @@ export default function OnboardingScreen({ navigation }) {
   }
   if (steps[step] === 'activity') {
     return (
-      <View style={stepStyle}>
-        <Text style={stepTitle}>Activity Level</Text>
-        <Text style={{ alignSelf: 'flex-start', marginBottom: 6, fontWeight: '600', fontSize: 14, color: '#AAAAAA' }}>
-          How active are you on a weekly basis?
-        </Text>
-        <View style={{ width: '100%', marginTop: 20 }}>
-          {activityOptions.map(opt => (
-            <TouchableOpacity
-              key={opt.value}
-              style={{
-                paddingHorizontal: 20,
-                paddingVertical: 16,
-                borderRadius: 12,
-                backgroundColor: activityLevel === opt.value ? '#D4AF37' : '#2A2A2A',
-                marginBottom: 12,
-                borderWidth: 2,
-                borderColor: activityLevel === opt.value ? '#D4AF37' : '#404040',
-              }}
-              onPress={() => setActivityLevel(opt.value)}
-            >
-              <Text style={{ color: activityLevel === opt.value ? '#fff' : '#F5F5F5', fontWeight: '600', fontSize: 16, marginBottom: 4 }}>
-                {opt.label}
-              </Text>
-              <Text style={{ color: activityLevel === opt.value ? '#fff' : '#AAAAAA', fontSize: 14 }}>
-                {opt.desc}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-        <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 24 }}>
-          <TouchableOpacity
-            style={activityLevel ? nextButtonStyle : { ...nextButtonStyle, backgroundColor: '#e2e8f0' }}
-            onPress={() => activityLevel && setStep(step + 1)}
-            disabled={!activityLevel}
-          >
-            <Text style={{ ...nextButtonText, color: activityLevel ? '#fff' : '#64748b' }}>Next</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={backButtonStyle} onPress={() => setStep(step - 1)}>
-            <Text style={backButtonText}>Back</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
+      <StepShell
+        stepIndex={step}
+        totalSteps={steps.length}
+        coachLine="How active are you day to day?"
+        title="Activity Level"
+        subtitle="How active are you on a weekly basis?"
+        onNext={() => activityLevel && setStep(step + 1)}
+        onBack={() => setStep(step - 1)}
+        nextDisabled={!activityLevel}
+      >
+        {activityOptions.map(opt => (
+          <SelectCard
+            key={opt.value}
+            label={opt.label}
+            description={opt.desc}
+            selected={activityLevel === opt.value}
+            onPress={() => setActivityLevel(opt.value)}
+          />
+        ))}
+      </StepShell>
     );
   }
 
@@ -1037,104 +1026,44 @@ export default function OnboardingScreen({ navigation }) {
       setCalorieModifier(newModifier);
     };
 
-    const MacroAdjusterRow = ({ label, value, unit, percentage, onDecrease, onIncrease, disabled }) => (
-      <View style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingVertical: 16,
-        paddingHorizontal: 20,
-        backgroundColor: '#2A2A2A',
-        borderRadius: 12,
-        marginBottom: 12,
-        borderWidth: 1,
-        borderColor: '#404040'
-      }}>
-        <View style={{ flex: 1 }}>
-          <Text style={{ fontSize: 16, fontWeight: '600', color: '#F5F5F5' }}>
-            {label}
-          </Text>
-          {percentage !== undefined && (
-            <Text style={{ fontSize: 12, color: '#AAAAAA', marginTop: 2 }}>
-              {percentage >= 0 ? '+' : ''}{Math.round(percentage * 100)}%
-            </Text>
-          )}
-        </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
-          <TouchableOpacity
-            onPress={onDecrease}
-            disabled={disabled}
-            style={{
-              width: 40,
-              height: 40,
-              borderRadius: 20,
-              backgroundColor: disabled ? '#e2e8f0' : '#D4AF37',
-              justifyContent: 'center',
-              alignItems: 'center'
-            }}
-          >
-            <Text style={{ color: disabled ? '#666' : '#fff', fontSize: 20, fontWeight: '700' }}>-</Text>
-          </TouchableOpacity>
-          <Text style={{ fontSize: 18, fontWeight: '700', color: '#F5F5F5', minWidth: 80, textAlign: 'center' }}>
-            {value} {unit}
-          </Text>
-          <TouchableOpacity
-            onPress={onIncrease}
-            disabled={disabled}
-            style={{
-              width: 40,
-              height: 40,
-              borderRadius: 20,
-              backgroundColor: disabled ? '#404040' : '#D4AF37',
-              justifyContent: 'center',
-              alignItems: 'center'
-            }}
-          >
-            <Text style={{ color: disabled ? '#666' : '#fff', fontSize: 20, fontWeight: '700' }}>+</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-    );
-
     return (
-      <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 24, paddingTop: 60, backgroundColor: '#1A1A1A' }}>
-        <Text style={{ fontSize: 20, fontWeight: '700', marginBottom: 8, textAlign: 'center', color: '#F5F5F5' }}>
-          Your Nutrition Plan
-        </Text>
-
+      <StepShell
+        stepIndex={step}
+        totalSteps={steps.length}
+        coachLine="Here's where your numbers land — tweak if you want."
+        title="Your Nutrition Plan"
+        onNext={handleSaveCalculator}
+        onBack={() => { if (!loading) setStep(step - 1); }}
+        nextLabel={loading ? 'Saving...' : 'Save & Continue'}
+        nextDisabled={loading}
+      >
         {/* Informational Note */}
-        <View style={{
-          backgroundColor: '#2A2A2A',
-          borderRadius: 12,
-          padding: 16,
-          marginBottom: 24,
-          borderLeftWidth: 4,
-          borderLeftColor: '#D4AF37'
-        }}>
-          <Text style={{ fontSize: 13, color: '#F5F5F5', lineHeight: 20 }}>
-            <Text style={{ fontWeight: '700', color: '#D4AF37' }}>Recommended macros</Text> calculated from your goal ({goal === 'lose' ? 'Lose Fat' : goal === 'build' ? 'Build Muscle' : 'Maintain'}), body composition, and activity level. Feel free to adjust these values using the +/- buttons to match your preferences, dietary needs, or training schedule.
+        <View style={calcStyles.noteCard}>
+          <Text style={calcStyles.noteText}>
+            <Text style={calcStyles.noteLead}>Recommended macros</Text> calculated from your goal ({goal === 'lose' ? 'Lose Fat' : goal === 'build' ? 'Build Muscle' : 'Maintain'}), body composition, and activity level. Feel free to adjust these values using the +/- buttons to match your preferences, dietary needs, or training schedule.
           </Text>
         </View>
 
         {/* BMR and TDEE Display */}
-        <View style={{ backgroundColor: '#2A2A2A', borderRadius: 16, padding: 20, marginBottom: 24 }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12 }}>
-            <Text style={{ fontSize: 14, color: '#AAAAAA' }}>BMR (Basal Metabolic Rate)</Text>
-            <Text style={{ fontSize: 16, fontWeight: '700', color: '#F5F5F5' }}>{Math.round(bmr)} cal</Text>
+        <View style={calcStyles.statsCard}>
+          <View style={calcStyles.statsRow}>
+            <Text style={calcStyles.statsLabel}>BMR (Basal Metabolic Rate)</Text>
+            <Text style={calcStyles.statsValue}>{Math.round(bmr)} cal</Text>
           </View>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-            <Text style={{ fontSize: 14, color: '#AAAAAA' }}>TDEE (Total Daily Energy)</Text>
-            <Text style={{ fontSize: 16, fontWeight: '700', color: '#F5F5F5' }}>{Math.round(tdee)} cal</Text>
+          <View style={calcStyles.statsDivider} />
+          <View style={calcStyles.statsRow}>
+            <Text style={calcStyles.statsLabel}>TDEE (Total Daily Energy)</Text>
+            <Text style={calcStyles.statsValue}>{Math.round(tdee)} cal</Text>
           </View>
         </View>
 
         {/* Target Calories Section */}
-        <Text style={{ fontSize: 16, fontWeight: '600', marginBottom: 12, color: '#F5F5F5' }}>
+        <Text style={calcStyles.sectionLabel}>
           To achieve your goal, consume:
         </Text>
 
         {/* Macro Adjuster */}
-        <View style={{ marginBottom: 24 }}>
+        <View style={calcStyles.adjusterGroup}>
           <MacroAdjusterRow
             label="Calories"
             value={targetCalories}
@@ -1172,27 +1101,7 @@ export default function OnboardingScreen({ navigation }) {
             disabled={loading}
           />
         </View>
-
-        {/* Save Button */}
-        <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 8 }}>
-          <TouchableOpacity
-            style={[nextButtonStyle, loading && { opacity: 0.7 }]}
-            onPress={handleSaveCalculator}
-            disabled={loading}
-          >
-            <Text style={nextButtonText}>
-              {loading ? 'Saving...' : 'Save & Continue'}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[backButtonStyle, loading && { opacity: 0.5 }]}
-            onPress={() => setStep(step - 1)}
-            disabled={loading}
-          >
-            <Text style={[backButtonText, loading && { color: '#94a3b8' }]}>Back</Text>
-          </TouchableOpacity>
-        </View>
-      </ScrollView>
+      </StepShell>
     );
   }
   // ── B-003 step 6: training profile (T7) ──
@@ -1223,213 +1132,133 @@ export default function OnboardingScreen({ navigation }) {
     ];
     const dayOptions = ['2', '3', '4', '5', '6', '7'];
 
-    // Local chip-row renderer — mirrors the activity step's pattern.
-    const ChipRow = ({ options, value, onChange, testID }) => (
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
-        {options.map((opt) => {
-          const selected = value === opt.value;
-          return (
-            <TouchableOpacity
-              key={opt.value}
-              testID={testID ? `${testID}-${opt.value}` : undefined}
-              onPress={() => onChange(selected ? '' : opt.value)}
-              style={{
-                paddingHorizontal: 14,
-                paddingVertical: 10,
-                borderRadius: 10,
-                backgroundColor: selected ? '#D4AF37' : '#2A2A2A',
-                borderWidth: 2,
-                borderColor: selected ? '#D4AF37' : '#404040',
-              }}
-            >
-              <Text style={{ color: selected ? '#fff' : '#F5F5F5', fontWeight: '600', fontSize: 14 }}>
-                {opt.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-    );
-
     return (
-      <KeyboardAvoidingView
-        style={{ flex: 1, backgroundColor: '#1A1A1A' }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      <StepShell
+        stepIndex={step}
+        totalSteps={steps.length}
+        coachLine="How do you like to train?"
+        title="Training Profile"
+        subtitle="A few quick questions so your coach can tailor programming. Skip anything — your coach reasons with sensible defaults."
+        onNext={handleTrainingProfileContinue}
+        onBack={() => { if (!loading) setStep(step - 1); }}
+        nextLabel={loading ? 'Saving...' : 'Continue'}
+        nextDisabled={loading}
       >
-      <ScrollView
-        contentContainerStyle={{ flexGrow: 1, padding: 24, paddingTop: 60, backgroundColor: '#1A1A1A', paddingBottom: 60 }}
-        keyboardShouldPersistTaps="handled"
-      >
-        <Text style={{ fontSize: 22, fontWeight: '700', marginBottom: 4, textAlign: 'center', color: '#F5F5F5' }}>
-          Training Profile
-        </Text>
-        <Text style={{ fontSize: 14, color: '#AAAAAA', textAlign: 'center', marginBottom: 20, paddingHorizontal: 12 }}>
-          A few quick questions so your coach can tailor programming. Skip anything — your coach reasons with sensible defaults.
-        </Text>
-
         {/* Training experience */}
-        <View style={{ marginBottom: 22 }}>
-          <Text style={{ fontSize: 15, fontWeight: '700', color: '#F5F5F5', marginBottom: 4 }}>
-            Training experience
-          </Text>
-          <Text style={{ fontSize: 12, color: '#AAAAAA', marginBottom: 4 }}>
+        <View style={trainingStyles.section}>
+          <Text style={trainingStyles.fieldLabel}>Training experience</Text>
+          <Text style={trainingStyles.fieldHint}>
             How would you describe your strength-training background?
           </Text>
-          <View style={{ marginTop: 8 }}>
-            {levelOptions.map((opt) => {
-              const selected = trainingLevel === opt.value;
-              return (
-                <TouchableOpacity
-                  key={opt.value}
-                  onPress={() => setTrainingLevel(selected ? '' : opt.value)}
-                  style={{
-                    paddingHorizontal: 16,
-                    paddingVertical: 14,
-                    borderRadius: 10,
-                    backgroundColor: selected ? '#D4AF37' : '#2A2A2A',
-                    marginBottom: 8,
-                    borderWidth: 2,
-                    borderColor: selected ? '#D4AF37' : '#404040',
-                  }}
-                >
-                  <Text style={{ color: selected ? '#fff' : '#F5F5F5', fontWeight: '700', fontSize: 15 }}>
-                    {opt.label}
-                  </Text>
-                  <Text style={{ color: selected ? '#fff' : '#AAAAAA', fontSize: 12, marginTop: 2 }}>
-                    {opt.desc}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
+          {levelOptions.map((opt) => (
+            <SelectCard
+              key={opt.value}
+              label={opt.label}
+              description={opt.desc}
+              selected={trainingLevel === opt.value}
+              onPress={() => setTrainingLevel(trainingLevel === opt.value ? '' : opt.value)}
+            />
+          ))}
         </View>
 
         {/* Equipment access */}
-        <View style={{ marginBottom: 22 }}>
-          <Text style={{ fontSize: 15, fontWeight: '700', color: '#F5F5F5', marginBottom: 4 }}>
-            Equipment access
-          </Text>
-          <Text style={{ fontSize: 12, color: '#AAAAAA', marginBottom: 4 }}>
+        <View style={trainingStyles.section}>
+          <Text style={trainingStyles.fieldLabel}>Equipment access</Text>
+          <Text style={trainingStyles.fieldHint}>
             What gear do you actually have? Your coach won't prescribe exercises you can't do.
           </Text>
-          <ChipRow
-            options={equipmentOptions}
-            value={equipmentAccess}
-            onChange={setEquipmentAccess}
-            testID="equipment"
-          />
+          <View style={trainingStyles.chipWrap}>
+            {equipmentOptions.map((opt) => (
+              <Chip
+                key={opt.value}
+                testID={`equipment-${opt.value}`}
+                label={opt.label}
+                selected={equipmentAccess === opt.value}
+                onPress={() => setEquipmentAccess(equipmentAccess === opt.value ? '' : opt.value)}
+              />
+            ))}
+          </View>
         </View>
 
         {/* Days per week */}
-        <View style={{ marginBottom: 22 }}>
-          <Text style={{ fontSize: 15, fontWeight: '700', color: '#F5F5F5', marginBottom: 4 }}>
-            Days per week
-          </Text>
-          <Text style={{ fontSize: 12, color: '#AAAAAA', marginBottom: 4 }}>
+        <View style={trainingStyles.section}>
+          <Text style={trainingStyles.fieldLabel}>Days per week</Text>
+          <Text style={trainingStyles.fieldHint}>
             How many days a week can you realistically train?
           </Text>
-          <ChipRow
-            options={dayOptions.map((d) => ({ label: d, value: d }))}
-            value={trainingDays}
-            onChange={setTrainingDays}
-            testID="days"
-          />
+          <View style={trainingStyles.chipWrap}>
+            {dayOptions.map((d) => (
+              <Chip
+                key={d}
+                testID={`days-${d}`}
+                label={d}
+                selected={trainingDays === d}
+                onPress={() => setTrainingDays(trainingDays === d ? '' : d)}
+              />
+            ))}
+          </View>
         </View>
 
-        {/* Session minutes (slider) */}
-        <View style={{ marginBottom: 22 }}>
-          <Text style={{ fontSize: 15, fontWeight: '700', color: '#F5F5F5', marginBottom: 4 }}>
-            Time per session
+        {/* Session minutes (stepper + slider) */}
+        <View style={trainingStyles.section}>
+          <Text style={trainingStyles.fieldLabel}>Time per session</Text>
+          <Text style={trainingStyles.fieldHint}>
+            Target session length in minutes.
           </Text>
-          <Text style={{ fontSize: 12, color: '#AAAAAA', marginBottom: 4 }}>
-            Target session length in minutes: <Text style={{ color: '#D4AF37', fontWeight: '700' }}>{sessionMinutes} min</Text>
-          </Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>
-            <Text style={{ color: '#AAAAAA', fontSize: 12, marginRight: 8 }}>15</Text>
-            <Slider
-              style={{ flex: 1, height: 40 }}
-              minimumValue={15}
-              maximumValue={120}
-              step={5}
-              value={sessionMinutes}
-              onValueChange={setSessionMinutes}
-              minimumTrackTintColor="#D4AF37"
-              maximumTrackTintColor="#404040"
-              thumbTintColor="#D4AF37"
-            />
-            <Text style={{ color: '#AAAAAA', fontSize: 12, marginLeft: 8 }}>120</Text>
-          </View>
+          <Stepper
+            value={sessionMinutes}
+            onChange={setSessionMinutes}
+            min={15}
+            max={120}
+            step={5}
+            slider={{ min: 15, max: 120, step: 5 }}
+            format={(v) => `${v} min`}
+            accent
+          />
         </View>
 
         {/* Training window */}
-        <View style={{ marginBottom: 22 }}>
-          <Text style={{ fontSize: 15, fontWeight: '700', color: '#F5F5F5', marginBottom: 4 }}>
-            Preferred training time
-          </Text>
-          <Text style={{ fontSize: 12, color: '#AAAAAA', marginBottom: 4 }}>
+        <View style={trainingStyles.section}>
+          <Text style={trainingStyles.fieldLabel}>Preferred training time</Text>
+          <Text style={trainingStyles.fieldHint}>
             When do you usually train? (For proactive check-ins down the line.)
           </Text>
-          <ChipRow
-            options={windowOptions}
-            value={trainingWindow}
-            onChange={setTrainingWindow}
-            testID="window"
-          />
+          <View style={trainingStyles.chipWrap}>
+            {windowOptions.map((opt) => (
+              <Chip
+                key={opt.value}
+                testID={`window-${opt.value}`}
+                label={opt.label}
+                selected={trainingWindow === opt.value}
+                onPress={() => setTrainingWindow(trainingWindow === opt.value ? '' : opt.value)}
+              />
+            ))}
+          </View>
         </View>
 
         {/* Injuries */}
-        <View style={{ marginBottom: 22 }}>
-          <Text style={{ fontSize: 15, fontWeight: '700', color: '#F5F5F5', marginBottom: 4 }}>
-            Any current injuries or things to avoid?
-          </Text>
-          <Text style={{ fontSize: 12, color: '#AAAAAA', marginBottom: 8 }}>
+        <View style={trainingStyles.section}>
+          <Text style={trainingStyles.fieldLabel}>Any current injuries or things to avoid?</Text>
+          <Text style={trainingStyles.fieldHint}>
             Your coach will steer clear of movements that load the affected area.
           </Text>
-          <View style={{ flexDirection: 'row', gap: 10, marginBottom: 10 }}>
-            <TouchableOpacity
+          <View style={trainingStyles.chipWrap}>
+            <Chip
+              label="Yes"
+              selected={hasInjury === true}
               onPress={() => setHasInjury(hasInjury === true ? null : true)}
-              style={{
-                flex: 1,
-                paddingVertical: 12,
-                borderRadius: 10,
-                backgroundColor: hasInjury === true ? '#D4AF37' : '#2A2A2A',
-                borderWidth: 2,
-                borderColor: hasInjury === true ? '#D4AF37' : '#404040',
-                alignItems: 'center',
-              }}
-            >
-              <Text style={{ color: hasInjury === true ? '#fff' : '#F5F5F5', fontWeight: '700' }}>Yes</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
+            />
+            <Chip
+              label="No"
+              selected={hasInjury === false}
               onPress={() => setHasInjury(hasInjury === false ? null : false)}
-              style={{
-                flex: 1,
-                paddingVertical: 12,
-                borderRadius: 10,
-                backgroundColor: hasInjury === false ? '#D4AF37' : '#2A2A2A',
-                borderWidth: 2,
-                borderColor: hasInjury === false ? '#D4AF37' : '#404040',
-                alignItems: 'center',
-              }}
-            >
-              <Text style={{ color: hasInjury === false ? '#fff' : '#F5F5F5', fontWeight: '700' }}>No</Text>
-            </TouchableOpacity>
+            />
           </View>
           {hasInjury === true && (
             <TextInput
-              style={{
-                borderWidth: 1,
-                borderColor: '#404040',
-                borderRadius: 10,
-                padding: 12,
-                backgroundColor: '#2A2A2A',
-                color: '#F5F5F5',
-                fontSize: 15,
-                minHeight: 80,
-                textAlignVertical: 'top',
-              }}
+              style={trainingStyles.multilineInput}
               placeholder="e.g. right knee — avoid deep squats and lunges"
-              placeholderTextColor="#666"
+              placeholderTextColor="#AAAAAA"
               value={injuryText}
               onChangeText={setInjuryText}
               multiline
@@ -1437,28 +1266,7 @@ export default function OnboardingScreen({ navigation }) {
             />
           )}
         </View>
-
-        {/* Continue / Back */}
-        <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 12 }}>
-          <TouchableOpacity
-            style={[nextButtonStyle, loading && { opacity: 0.7 }]}
-            onPress={handleTrainingProfileContinue}
-            disabled={loading}
-          >
-            <Text style={nextButtonText}>
-              {loading ? 'Saving...' : 'Continue'}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[backButtonStyle, loading && { opacity: 0.5 }]}
-            onPress={() => setStep(step - 1)}
-            disabled={loading}
-          >
-            <Text style={[backButtonText, loading && { color: '#94a3b8' }]}>Back</Text>
-          </TouchableOpacity>
-        </View>
-      </ScrollView>
-      </KeyboardAvoidingView>
+      </StepShell>
     );
   }
 
@@ -1468,79 +1276,40 @@ export default function OnboardingScreen({ navigation }) {
   // invoked fire-and-forget from handleIntakeFinish. Skip carries no penalty.
   if (steps[step] === 'intake') {
     return (
-      <KeyboardAvoidingView
-        style={{ flex: 1, backgroundColor: '#1A1A1A' }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      <StepShell
+        stepIndex={step}
+        totalSteps={steps.length}
+        coachLine="Last thing — anything else I should know?"
+        title="One last thing"
+        subtitle="Before we start — anything you want your coach to know about how you train, what you like or dislike, or why you're here?"
+        onNext={() => handleIntakeFinish(true)}
+        onBack={() => { if (!loading) setStep(step - 1); }}
+        nextLabel={loading ? 'Finishing...' : 'Send & finish'}
+        nextDisabled={loading || intakeText.trim().length === 0}
+        nextTestID="intake-send"
+        secondaryLabel="Skip"
+        onSecondary={() => handleIntakeFinish(false)}
+        secondaryDisabled={loading}
+        secondaryTestID="intake-skip"
       >
-      <ScrollView
-        contentContainerStyle={{ flexGrow: 1, padding: 24, paddingTop: 80, backgroundColor: '#1A1A1A', paddingBottom: 60 }}
-        keyboardShouldPersistTaps="handled"
-      >
-        <Text style={{ fontSize: 22, fontWeight: '700', marginBottom: 4, textAlign: 'center', color: '#F5F5F5' }}>
-          One last thing
-        </Text>
-        <Text style={{ fontSize: 14, color: '#AAAAAA', textAlign: 'center', marginBottom: 24, paddingHorizontal: 12 }}>
-          Before we start — anything you want your coach to know about how you train, what you like or dislike, or why you're here?
-        </Text>
-
-        <View style={{ backgroundColor: '#2A2A2A', borderRadius: 14, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: '#404040' }}>
-          <Text style={{ fontSize: 13, color: '#D4AF37', fontWeight: '700', marginBottom: 6 }}>
-            Your coach
-          </Text>
-          <Text style={{ fontSize: 14, color: '#F5F5F5', lineHeight: 20 }}>
+        <View style={intakeStyles.coachCard}>
+          <Text style={intakeStyles.coachCardLabel}>Your coach</Text>
+          <Text style={intakeStyles.coachCardText}>
             Tell me in your own words — "I hate running", "bad knee, no deep squats", "training for a comp in November", "mornings only". I'll remember.
           </Text>
         </View>
 
         <TextInput
-          style={{
-            borderWidth: 1,
-            borderColor: '#404040',
-            borderRadius: 12,
-            padding: 14,
-            backgroundColor: '#2A2A2A',
-            color: '#F5F5F5',
-            fontSize: 15,
-            minHeight: 120,
-            textAlignVertical: 'top',
-            marginBottom: 20,
-          }}
+          style={intakeStyles.input}
           placeholder="Type anything — or skip"
-          placeholderTextColor="#666"
+          placeholderTextColor="#AAAAAA"
           value={intakeText}
           onChangeText={setIntakeText}
           multiline
           maxLength={2000}
           testID="intake-text"
         />
-
-        <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
-          <TouchableOpacity
-            style={[nextButtonStyle, loading && { opacity: 0.7 }]}
-            onPress={() => handleIntakeFinish(true)}
-            disabled={loading || intakeText.trim().length === 0}
-            testID="intake-send"
-          >
-            <Text style={nextButtonText}>
-              {loading ? 'Finishing...' : 'Send & finish'}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[backButtonStyle, loading && { opacity: 0.5 }]}
-            onPress={() => handleIntakeFinish(false)}
-            disabled={loading}
-            testID="intake-skip"
-          >
-            <Text style={[backButtonText, loading && { color: '#94a3b8' }]}>Skip</Text>
-          </TouchableOpacity>
-        </View>
-        <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 8 }}>
-          <TouchableOpacity onPress={() => setStep(step - 1)} disabled={loading}>
-            <Text style={{ color: '#AAAAAA', fontSize: 14, padding: 8 }}>Back</Text>
-          </TouchableOpacity>
-        </View>
-      </ScrollView>
-      </KeyboardAvoidingView>
+      </StepShell>
     );
   }
   return null;
@@ -1555,50 +1324,10 @@ export default function OnboardingScreen({ navigation }) {
   );
 }
 
-const inputStyle = { width: 240, borderWidth: 1, borderColor: '#404040', borderRadius: 8, marginBottom: 12, padding: 8, backgroundColor: '#2A2A2A', color: '#F5F5F5' };
-const stepStyle = { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, backgroundColor: '#1A1A1A' };
-const stepTitle = { fontSize: 20, fontWeight: '700', marginBottom: 16, color: '#F5F5F5' };
-const buttonStyle = {
-  paddingHorizontal: 28,
-  paddingVertical: 12,
-  borderRadius: 24,
-  alignItems: 'center',
-  justifyContent: 'center',
-  marginHorizontal: 6,
-  marginVertical: 8,
-  minWidth: 100,
-};
-const nextButtonStyle = {
-  ...buttonStyle,
-  backgroundColor: '#D4AF37',
-  shadowColor: '#D4AF37',
-  shadowOffset: { width: 0, height: 2 },
-  shadowOpacity: 0.12,
-  shadowRadius: 8,
-  elevation: 2,
-};
-const nextButtonText = {
-  color: '#fff',
-  fontWeight: '700',
-  fontSize: 16,
-  letterSpacing: 0.5,
-};
-const backButtonStyle = {
-  ...buttonStyle,
-  backgroundColor: '#1A1A1A',
-  borderWidth: 1,
-  borderColor: '#D4AF37',
-};
-const backButtonText = {
-  color: '#D4AF37',
-  fontWeight: '700',
-  fontSize: 16,
-  letterSpacing: 0.5,
-};
-
 // Profile step (StepShell conversion) — dark-only palette matching the
 // onboarding kit (components/onboarding/*); spacing/type/radius from tokens.
 const P = {
+  bg: '#1A1A1A',
   card: '#2A2A2A',
   text: '#F5F5F5',
   textDim: '#AAAAAA',
@@ -1678,126 +1407,260 @@ const profileStyles = StyleSheet.create({
   },
 });
 
-// Styles for the auth screen
+// Calculator step (StepShell conversion) — same dark-only palette + tokens.
+const calcStyles = StyleSheet.create({
+  noteCard: {
+    backgroundColor: P.card,
+    borderRadius: radius.card,
+    padding: space.lg,
+    marginBottom: space.xl,
+    borderWidth: 1,
+    borderColor: P.hairline,
+    borderLeftWidth: 3,
+    borderLeftColor: P.gold,
+  },
+  noteText: {
+    ...type.caption,
+    fontSize: 13,
+    fontWeight: '400',
+    color: P.text,
+    lineHeight: 20,
+  },
+  noteLead: {
+    fontWeight: '700',
+    color: P.gold,
+  },
+  statsCard: {
+    backgroundColor: P.card,
+    borderRadius: radius.card,
+    paddingHorizontal: space.lg + space.xs,
+    marginBottom: space.xl,
+    borderWidth: 1,
+    borderColor: P.hairline,
+  },
+  statsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: space.lg,
+  },
+  statsDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: P.hairline,
+  },
+  statsLabel: {
+    ...type.label,
+    fontWeight: '500',
+    color: P.textDim,
+  },
+  statsValue: {
+    ...type.heading,
+    color: P.gold,
+    fontVariant: ['tabular-nums'],
+  },
+  sectionLabel: {
+    ...type.label,
+    fontSize: 16,
+    color: P.text,
+    marginBottom: space.md,
+  },
+  adjusterGroup: {
+    marginBottom: space.xl,
+  },
+});
+
+// Training-profile step (StepShell conversion) — same dark-only palette + tokens.
+const trainingStyles = StyleSheet.create({
+  section: {
+    marginBottom: space.xl,
+  },
+  fieldLabel: {
+    ...type.label,
+    fontSize: 15,
+    color: P.text,
+    marginBottom: space.xs,
+  },
+  fieldHint: {
+    ...type.caption,
+    color: P.textDim,
+    marginBottom: space.md,
+    lineHeight: 17,
+  },
+  chipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: space.sm,
+  },
+  multilineInput: {
+    borderWidth: 1,
+    borderColor: P.hairline,
+    borderRadius: radius.card,
+    padding: space.md,
+    backgroundColor: P.card,
+    color: P.text,
+    fontSize: 15,
+    minHeight: 80,
+    textAlignVertical: 'top',
+    marginTop: space.md,
+  },
+});
+
+// Intake step (StepShell conversion) — same dark-only palette + tokens.
+const intakeStyles = StyleSheet.create({
+  coachCard: {
+    backgroundColor: P.card,
+    borderRadius: radius.card,
+    padding: space.lg,
+    marginBottom: space.md,
+    borderWidth: 1,
+    borderColor: P.hairline,
+    borderLeftWidth: 3,
+    borderLeftColor: P.gold,
+  },
+  coachCardLabel: {
+    ...type.caption,
+    fontWeight: '700',
+    color: P.gold,
+    marginBottom: space.xs + 2,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  coachCardText: {
+    ...type.label,
+    fontWeight: '400',
+    color: P.text,
+    lineHeight: 20,
+  },
+  input: {
+    borderWidth: 1,
+    borderColor: P.hairline,
+    borderRadius: radius.card,
+    padding: space.lg - 2,
+    backgroundColor: P.card,
+    color: P.text,
+    fontSize: 15,
+    minHeight: 120,
+    textAlignVertical: 'top',
+    marginBottom: space.lg,
+  },
+});
+
+// Styles for the auth welcome screen — dark-only palette matching the
+// onboarding kit (components/onboarding/*); spacing/type/radius from tokens.
 const styles = StyleSheet.create({
   authContainer: {
     flexGrow: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    padding: 24,
-    backgroundColor: '#1A1A1A',
+    padding: screenPadding,
+    backgroundColor: P.bg,
   },
   logo: {
     width: 120,
     height: 120,
-    marginBottom: 32,
+    marginBottom: space.xxl,
   },
   authTitle: {
+    ...type.title,
     fontSize: 28,
-    fontWeight: '700',
-    color: '#F5F5F5',
-    marginBottom: 8,
+    color: P.text,
+    marginBottom: space.sm,
     textAlign: 'center',
   },
   authSubtitle: {
-    fontSize: 16,
-    color: '#AAAAAA',
-    marginBottom: 32,
+    ...type.body,
+    color: P.textDim,
+    marginBottom: space.xxl,
     textAlign: 'center',
   },
   formContainer: {
     width: '100%',
     maxWidth: 320,
-    marginBottom: 24,
+    marginBottom: space.xl,
   },
   input: {
     width: '100%',
     borderWidth: 1,
-    borderColor: '#404040',
-    borderRadius: 12,
-    padding: 16,
-    fontSize: 16,
-    marginBottom: 12,
-    backgroundColor: '#2A2A2A',
-    color: '#F5F5F5',
+    borderColor: P.hairline,
+    borderRadius: radius.card,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md + 2,
+    fontSize: type.body.fontSize,
+    marginBottom: space.md,
+    backgroundColor: P.card,
+    color: P.text,
+  },
+  inputFocused: {
+    borderColor: P.gold,
   },
   primaryButton: {
-    backgroundColor: '#D4AF37',
-    borderRadius: 12,
-    padding: 16,
+    backgroundColor: P.gold,
+    borderRadius: radius.pill,
+    paddingVertical: space.md + 2,
     alignItems: 'center',
-    marginTop: 8,
+    justifyContent: 'center',
+    marginTop: space.sm,
   },
   primaryButtonText: {
-    color: '#fff',
+    ...type.label,
     fontSize: 16,
-    fontWeight: '600',
+    color: P.goldInk,
   },
   disabledButton: {
-    opacity: 0.6,
+    opacity: 0.4,
   },
   dividerContainer: {
     flexDirection: 'row',
     alignItems: 'center',
     width: '100%',
     maxWidth: 320,
-    marginVertical: 24,
+    marginVertical: space.xl,
   },
   divider: {
     flex: 1,
-    height: 1,
-    backgroundColor: '#404040',
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: P.hairline,
   },
   dividerText: {
-    marginHorizontal: 16,
-    color: '#AAAAAA',
-    fontSize: 14,
-    fontWeight: '500',
+    ...type.label,
+    marginHorizontal: space.lg,
+    color: P.textDim,
   },
   googleButton: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#2A2A2A',
+    backgroundColor: P.card,
     borderWidth: 1,
-    borderColor: '#404040',
-    borderRadius: 12,
-    padding: 16,
+    borderColor: P.hairline,
+    borderRadius: radius.pill,
+    paddingVertical: space.md + 2,
     width: '100%',
     maxWidth: 320,
-    marginBottom: 24,
+    marginBottom: space.xl,
   },
   googleButtonText: {
-    color: '#F5F5F5',
+    ...type.label,
     fontSize: 16,
-    fontWeight: '500',
-    marginLeft: 8,
+    color: P.text,
+    marginLeft: space.sm,
   },
-
-  comingSoonButton: {
-    opacity: 0.6,
-  },
-  comingSoonText: {
-    fontSize: 10,
-    color: '#64748b',
-    fontWeight: '500',
-    marginTop: 4,
-  },
-
   toggleButton: {
-    marginTop: 8,
+    marginTop: space.sm,
+    paddingVertical: space.sm,
+    paddingHorizontal: space.md,
   },
   toggleButtonText: {
-    color: '#D4AF37',
-    fontWeight: '600',
+    ...type.label,
     fontSize: 15,
+    color: P.gold,
     textDecorationLine: 'underline',
   },
   helperText: {
-    color: '#AAAAAA',
-    fontSize: 12,
-    marginBottom: 8,
+    ...type.caption,
+    color: P.textDim,
+    marginBottom: space.sm,
     alignSelf: 'flex-start',
-    marginLeft: 4,
+    marginLeft: space.xs,
   },
 }); 

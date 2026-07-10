@@ -14,11 +14,12 @@ const C = {
   hairline: 'rgba(255,255,255,0.08)',
 };
 
-export default function Chip({ label, selected, onPress }) {
+export default function Chip({ label, selected, onPress, testID }) {
   return (
     <PressableScale
       style={[styles.chip, selected && styles.chipSelected]}
       onPress={onPress}
+      testID={testID}
       accessibilityRole="button"
       accessibilityState={{ selected: !!selected }}
     >

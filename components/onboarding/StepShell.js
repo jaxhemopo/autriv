@@ -44,6 +44,13 @@ export default function StepShell({
   onBack,
   nextLabel = 'Continue',
   nextDisabled,
+  nextTestID,
+  // Optional quiet ghost action rendered beside the primary button (e.g. the
+  // intake step's "Skip"). Backward-compatible: omitted → footer is unchanged.
+  secondaryLabel,
+  onSecondary,
+  secondaryDisabled,
+  secondaryTestID,
   children,
 }) {
   // Content entrance: fade + translateY 8→0 over motion.fadeInMs. Mirrors
@@ -87,15 +94,30 @@ export default function StepShell({
         ) : (
           <View />
         )}
-        <PressableScale
-          style={[styles.nextButton, nextDisabled && styles.nextButtonDisabled]}
-          onPress={onNext}
-          disabled={nextDisabled}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: !!nextDisabled }}
-        >
-          <Text style={styles.nextText}>{nextLabel}</Text>
-        </PressableScale>
+        <View style={styles.footerActions}>
+          {!!secondaryLabel && !!onSecondary && (
+            <PressableScale
+              style={[styles.secondaryButton, secondaryDisabled && styles.secondaryDisabled]}
+              onPress={onSecondary}
+              disabled={secondaryDisabled}
+              testID={secondaryTestID}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !!secondaryDisabled }}
+            >
+              <Text style={styles.secondaryText}>{secondaryLabel}</Text>
+            </PressableScale>
+          )}
+          <PressableScale
+            style={[styles.nextButton, nextDisabled && styles.nextButtonDisabled]}
+            onPress={onNext}
+            disabled={nextDisabled}
+            testID={nextTestID}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: !!nextDisabled }}
+          >
+            <Text style={styles.nextText}>{nextLabel}</Text>
+          </PressableScale>
+        </View>
       </View>
     </KeyboardAvoidingView>
   );
@@ -151,6 +173,23 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
   },
   backText: {
+    ...type.label,
+    color: C.textDim,
+  },
+  footerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+  },
+  secondaryButton: {
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
+    borderRadius: radius.pill,
+  },
+  secondaryDisabled: {
+    opacity: 0.4,
+  },
+  secondaryText: {
     ...type.label,
     color: C.textDim,
   },
