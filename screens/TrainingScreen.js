@@ -254,11 +254,12 @@ const formatLogged = (entry) => {
   return null;
 };
 
-// ---- Quick-ask chips -----------------------------------------------------------
-// Each seeds the Coach composer (CoachScreen consumes route.params.seed as a
-// prefill — the athlete reviews and sends it themselves, never auto-sent).
+// ---- Hero quick-asks -----------------------------------------------------------
+// Tiny ghost chips in the hero footer (only when a session exists). Each seeds
+// the Coach composer (CoachScreen consumes route.params.seed as a prefill —
+// the athlete reviews and sends it themselves, never auto-sent).
 
-const QUICK_ASKS = [
+const HERO_ASKS = [
   {
     label: 'Short on time',
     seed: "I'm short on time today — can you compress today's session to 30 minutes?",
@@ -268,12 +269,8 @@ const QUICK_ASKS = [
     seed: "I'm traveling — hotel gym only, can you adapt today?",
   },
   {
-    label: 'Feeling beat up',
+    label: 'Beat up',
     seed: "I'm feeling beat up today — should we go lighter?",
-  },
-  {
-    label: 'Swap focus',
-    seed: "Can we swap today's focus? Here's what I'd rather do: ",
   },
 ];
 
@@ -396,8 +393,11 @@ const TrainingScreen = ({ navigation }) => {
             console.warn('[TrainingScreen] agent_goals fetch error:', error.message);
           } else {
             const rows = Array.isArray(data) ? data : [];
+            // Prefer the nearest dated goal; fall back to an open-ended one.
             setNearestGoal(
-              rows.find((g) => g && g.goal_text && weeksLeft(g.deadline) != null) || null,
+              rows.find((g) => g && g.goal_text && weeksLeft(g.deadline) != null) ||
+                rows.find((g) => g && g.goal_text) ||
+                null,
             );
           }
         } catch (err) {
@@ -615,21 +615,27 @@ const TrainingScreen = ({ navigation }) => {
   // shows only the episode outlook (goal line removed to avoid saying it twice).
   const showIntentCard = !!intentText;
 
-  // Goal countdown chip: weeks when ≥14 days out, days when closer, "due" at 0.
+  // Goal countdown: weeks when ≥14 days out, days when closer, "due" at 0.
+  // Renders as a big right-side figure; gold when inside the final 2 weeks.
   const goalDaysLeft = (() => {
     const d = parseLocalDate(nearestGoal?.deadline);
     if (!d) return null;
     return daysBetween(startOfDay(new Date()), d);
   })();
-  const goalChipLabel =
+  const goalCountdown =
     goalDaysLeft == null
       ? null
       : goalDaysLeft >= 14
-        ? `${Math.floor(goalDaysLeft / 7)}w left`
+        ? `${Math.floor(goalDaysLeft / 7)}w`
         : goalDaysLeft > 0
-          ? `${goalDaysLeft}d left`
+          ? `${goalDaysLeft}d`
           : 'due';
-  const goalChipGold = goalDaysLeft != null && goalDaysLeft < 14; // <2 weeks
+  const goalCountdownGold = goalDaysLeft != null && goalDaysLeft < 14; // <2 weeks
+  // Tiny mono target chip next to the kicker — only when a target exists.
+  const goalTargetLabel =
+    nearestGoal?.target_value != null
+      ? `${nearestGoal.metric != null ? `${nearestGoal.metric} ` : ''}${nearestGoal.target_value}`
+      : null;
 
   // Quiet program band — hidden entirely when there's no active program.
   const showProgramBand =
@@ -679,8 +685,10 @@ const TrainingScreen = ({ navigation }) => {
           renderSkeleton()
         ) : (
           <FadeSlideIn>
-            {/* ACTIVE GOAL — nearest-deadline active goal; tap opens the Coach
-                pre-seeded with a check-in about it. Hidden when no active goal. */}
+            {/* THE GOAL — slim banner: gold kicker + confident one-liner, with a
+                big right-side countdown (or an "open-ended" tag when no deadline).
+                Gold as text/accent only — no fill. Tap opens the Coach pre-seeded
+                with a check-in about it. Hidden when no active goal. */}
             {nearestGoal && (
               <PressableScale
                 style={[styles.goalCard, cardSurface]}
@@ -690,29 +698,41 @@ const TrainingScreen = ({ navigation }) => {
                   })
                 }
               >
-                <Ionicons name="flag" size={16} color={GOLD} style={{ marginTop: 2 }} />
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.goalCardText, { color: colors.text }]} numberOfLines={2}>
+                  <View style={styles.goalKickerRow}>
+                    <Text style={styles.goalKicker}>The goal</Text>
+                    {goalTargetLabel ? (
+                      <View style={[styles.goalTargetChip, { borderColor: hairline }]}>
+                        <Text
+                          style={[styles.goalTargetChipText, { color: colors.textSecondary }]}
+                          numberOfLines={1}
+                        >
+                          {goalTargetLabel}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {goalCountdown == null ? (
+                      <Text style={[styles.goalOpenTag, { color: colors.textSecondary }]}>
+                        open-ended
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text style={[styles.goalText, { color: colors.text }]} numberOfLines={2}>
                     {nearestGoal.goal_text}
                   </Text>
-                  {nearestGoal.metric != null && nearestGoal.target_value != null ? (
-                    <Text
-                      style={[styles.goalCardMetric, { color: colors.textSecondary }]}
-                      numberOfLines={1}
-                    >
-                      {`${nearestGoal.metric}: ${nearestGoal.target_value}`}
-                    </Text>
-                  ) : null}
                 </View>
-                {goalChipLabel ? (
-                  <View style={[styles.goalChip, { borderColor: hairline }]}>
+                {goalCountdown != null ? (
+                  <View style={styles.goalCountdown}>
                     <Text
                       style={[
-                        styles.goalChipText,
-                        { color: goalChipGold ? GOLD : colors.textSecondary },
+                        styles.goalCountdownValue,
+                        { color: goalCountdownGold ? GOLD : colors.text },
                       ]}
                     >
-                      {goalChipLabel}
+                      {goalCountdown}
+                    </Text>
+                    <Text style={[styles.goalCountdownCaption, { color: colors.textSecondary }]}>
+                      {goalDaysLeft > 0 ? 'to go' : 'now'}
                     </Text>
                   </View>
                 ) : null}
@@ -775,21 +795,38 @@ const TrainingScreen = ({ navigation }) => {
                       <Text style={styles.heroDoneText}>Done — nice work</Text>
                     </View>
                   ) : (
-                    <PressableScale
-                      onPress={() => navigation.navigate('Coach')}
-                      hapticStyle="medium"
-                    >
-                      {/* THE one gold-filled element on this screen. */}
-                      <LinearGradient
-                        colors={[GOLD, '#BF953F']}
-                        start={{ x: 0, y: 0 }}
-                        end={{ x: 0, y: 1 }}
-                        style={styles.heroCta}
+                    <>
+                      <PressableScale
+                        onPress={() => navigation.navigate('Coach')}
+                        hapticStyle="medium"
                       >
-                        <Ionicons name="play" size={18} color="#1A1A1A" />
-                        <Text style={styles.heroCtaText}>Start today's session</Text>
-                      </LinearGradient>
-                    </PressableScale>
+                        {/* THE one gold-filled element on this screen. */}
+                        <LinearGradient
+                          colors={[GOLD, '#BF953F']}
+                          start={{ x: 0, y: 0 }}
+                          end={{ x: 0, y: 1 }}
+                          style={styles.heroCta}
+                        >
+                          <Ionicons name="play" size={18} color="#1A1A1A" />
+                          <Text style={styles.heroCtaText}>Start today's session</Text>
+                        </LinearGradient>
+                      </PressableScale>
+                      {/* Quiet hero footer — tiny ghost asks that pre-seed the
+                          Coach composer; nothing auto-sends. */}
+                      <View style={styles.heroAskRow}>
+                        {HERO_ASKS.map((qa) => (
+                          <PressableScale
+                            key={qa.label}
+                            onPress={() => askCoach(qa.seed)}
+                            style={[styles.heroAskChip, { borderColor: hairline }]}
+                          >
+                            <Text style={[styles.heroAskChipText, { color: colors.textSecondary }]}>
+                              {qa.label}
+                            </Text>
+                          </PressableScale>
+                        ))}
+                      </View>
+                    </>
                   )}
                 </>
               ) : agentToday.todayIsRest ? (
@@ -862,25 +899,6 @@ const TrainingScreen = ({ navigation }) => {
                   </View>
                 ))}
               </View>
-            </View>
-
-            {/* QUICK-ASK CHIPS — one tap pre-seeds the Coach composer; nothing auto-sends. */}
-            <View style={styles.chipWrap}>
-              {QUICK_ASKS.map((qa) => (
-                <PressableScale
-                  key={qa.label}
-                  onPress={() => askCoach(qa.seed)}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: 'transparent',
-                      borderColor: 'rgba(212,175,55,0.35)',
-                    },
-                  ]}
-                >
-                  <Text style={[styles.chipText, { color: colors.text }]}>{qa.label}</Text>
-                </PressableScale>
-              ))}
             </View>
 
             {/* THIS WEEK'S INTENT — the coach's weekly outlook only (the nearest
@@ -1051,6 +1069,23 @@ const styles = StyleSheet.create({
     letterSpacing: 0,
     color: GOLD,
   },
+  heroAskRow: {
+    flexDirection: 'row',
+    gap: space.sm,
+    marginTop: space.md,
+  },
+  heroAskChip: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.md,
+    paddingVertical: 5,
+    backgroundColor: 'transparent',
+  },
+  heroAskChipText: {
+    fontSize: 11, // micro ghost chip — below token scale
+    fontWeight: '600',
+    letterSpacing: 0.2,
+  },
   // ---- Program band ----
   programBand: {
     marginBottom: space.lg,
@@ -1062,35 +1097,64 @@ const styles = StyleSheet.create({
     ...type.caption,
     marginTop: 2,
   },
-  // ---- Active goal card ----
+  // ---- The goal (slim banner) ----
   goalCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.md,
+    gap: space.lg,
     borderRadius: radius.card,
     borderWidth: StyleSheet.hairlineWidth,
-    padding: space.lg,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
     marginBottom: space.lg,
   },
-  goalCardText: {
-    ...type.body,
-    lineHeight: 21,
+  goalKickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    marginBottom: space.xs,
   },
-  goalCardMetric: {
+  goalKicker: {
     ...type.caption,
-    marginTop: 2,
-    fontVariant: ['tabular-nums'],
+    fontWeight: '700',
+    letterSpacing: 1.5,
+    textTransform: 'uppercase',
+    color: GOLD,
   },
-  goalChip: {
+  goalTargetChip: {
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.pill,
     paddingHorizontal: space.sm,
-    paddingVertical: 3,
+    paddingVertical: 2,
   },
-  goalChipText: {
-    ...type.caption,
-    fontWeight: '700',
+  goalTargetChipText: {
+    fontSize: 10, // micro chip type — below token scale
+    fontWeight: '600',
+    letterSpacing: 0.3,
     fontVariant: ['tabular-nums'],
+  },
+  goalOpenTag: {
+    fontSize: 11, // micro tag — below token scale
+    fontWeight: '500',
+    letterSpacing: 0.4,
+  },
+  goalText: {
+    ...type.heading,
+    lineHeight: 24,
+  },
+  goalCountdown: {
+    alignItems: 'center',
+  },
+  goalCountdownValue: {
+    ...type.title,
+    fontVariant: ['tabular-nums'],
+  },
+  goalCountdownCaption: {
+    fontSize: 10, // micro caption — below token scale
+    fontWeight: '600',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    marginTop: 1,
   },
   // ---- Week strip ----
   weekStrip: {
@@ -1121,23 +1185,6 @@ const styles = StyleSheet.create({
     ...type.caption,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
-  },
-  // ---- Quick-ask chips ----
-  chipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: space.sm,
-    marginBottom: space.lg,
-  },
-  chip: {
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    paddingHorizontal: space.lg,
-    paddingVertical: space.sm,
-  },
-  chipText: {
-    fontSize: 13, // small chip type — between caption (12) and label (14)
-    fontWeight: '600',
   },
   // ---- Section shells ----
   sectionKicker: {
