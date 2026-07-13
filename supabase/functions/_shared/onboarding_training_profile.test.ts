@@ -82,8 +82,10 @@ Deno.test("onboarding_training_profile - default session minutes is 45 (B-003 §
   assertEquals(SESSION_MINUTES_DEFAULT, 45);
 });
 
-Deno.test("onboarding_training_profile - injury row defaults are 'moderate' / 'active'", () => {
-  assertEquals(INJURY_SEVERITY_DEFAULT, "moderate");
+Deno.test("onboarding_training_profile - injury row defaults are 'active' / 'active'", () => {
+  // severity must be a value the biomechanics_ledger CHECK accepts
+  // (note|active|severe) — 'moderate' silently dropped ALL onboarding injuries.
+  assertEquals(INJURY_SEVERITY_DEFAULT, "active");
   assertEquals(INJURY_STATUS_DEFAULT, "active");
 });
 
@@ -338,7 +340,7 @@ Deno.test("onboarding_training_profile - buildInjuryRow builds a row with sensib
   assertEquals(row!.user_id, userId);
   assertEquals(row!.body_part, "right knee");
   assertEquals(row!.description, "right knee");
-  assertEquals(row!.severity, "moderate");
+  assertEquals(row!.severity, "active"); // ledger CHECK: note|active|severe
   assertEquals(row!.status, "active");
 });
 

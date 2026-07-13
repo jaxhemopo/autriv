@@ -11,9 +11,11 @@
 //   2. Progression        — per-exercise "up from last time" (agent_exercise_state),
 //                            grouped Push/Pull/Legs/Hinge when a split exists
 //   3. Readiness trend    — last 14 check-ins (readiness_check), plain Views
-//   4. Weekly reviews     — agent_episodes week summaries (+ month rollup),
-//                            with the manual "Run weekly review" button kept
-//                            (Sunday Strategist force path — intentionally manual)
+//   4. Weekly reviews     — the latest weekly_reviews analysis rendered inline,
+//                            agent_episodes week summaries (+ month rollup) below,
+//                            and the "Run weekly review" button gated by a 7-day
+//                            countdown (client mirror of the weekly-review edge
+//                            function's eligibility clock — the server re-checks)
 //   5. Goals              — active agent_goals with the countdown treatment
 //   6. Nutrition          — ONE quiet line (meal_history days logged in last 14)
 //
@@ -62,11 +64,9 @@ import Animated, {
   withRepeat,
   cancelAnimation,
 } from 'react-native-reanimated';
-import { useUser } from '../context/UserContext';
 import { useTheme } from '../context/ThemeContext';
 import { space, radius, type, motion, screenPadding } from '../theme/tokens';
 import { supabase } from '../supabaseClient';
-import { SundayStrategistService } from '../services/SundayStrategistService';
 
 const GOLD = '#D4AF37';
 
@@ -193,6 +193,29 @@ function daysSince(s) {
   return Math.floor((startOfDay(new Date()).getTime() - d.getTime()) / 86400000);
 }
 
+// ── Weekly-review eligibility (client mirror of weekly-review/pure.ts) ───────
+// Same date-only day math as the edge function's computeEligibility: a review
+// unlocks when ≥ 7 full days have elapsed since the anchor (latest review's
+// created_at, else the active program's created_at). Computed locally so the
+// gate costs zero extra latency — the server re-checks the same clock anyway.
+
+const REVIEW_INTERVAL_DAYS = 7;
+
+function reviewEligibility(anchorIso, todayStr) {
+  if (typeof anchorIso !== 'string' || !anchorIso) return { state: 'none' };
+  const a = Date.parse(anchorIso.slice(0, 10));
+  const t = Date.parse(todayStr);
+  if (isNaN(a) || isNaN(t)) return { state: 'none' };
+  const elapsed = Math.floor((t - a) / 86400000);
+  if (elapsed >= REVIEW_INTERVAL_DAYS) return { state: 'unlocked' };
+  return {
+    state: 'locked',
+    // Clamp like the server: a future-dated anchor reads 7, never 0/negative.
+    remaining: Math.min(REVIEW_INTERVAL_DAYS, Math.max(1, REVIEW_INTERVAL_DAYS - elapsed)),
+    elapsed: Math.min(REVIEW_INTERVAL_DAYS, Math.max(0, elapsed)),
+  };
+}
+
 // ── Logged-set helpers (client mirror of _shared/exercise_state.ts) ─────────
 // last_logged / prev_logged / best_logged are shape-tolerant jsonb; scan the
 // same weight keys in the same priority order as the backend fold helper.
@@ -283,7 +306,6 @@ async function quietSelect(label, run) {
 }
 
 export default function StatsScreen({ navigation }) {
-  const { devPremiumOverride } = useUser();
   const insets = useSafeAreaInsets() || { top: 0, bottom: 0, left: 0, right: 0 };
   const { colors, isDarkMode } = useTheme();
 
@@ -299,6 +321,7 @@ export default function StatsScreen({ navigation }) {
   const [readiness, setReadiness] = useState([]); // oldest → newest
   const [weekEpisodes, setWeekEpisodes] = useState([]);
   const [monthEpisode, setMonthEpisode] = useState(null);
+  const [latestReview, setLatestReview] = useState(null); // newest weekly_reviews row
   const [goals, setGoals] = useState([]);
   const [nutritionDays, setNutritionDays] = useState(null);
 
@@ -311,7 +334,7 @@ export default function StatsScreen({ navigation }) {
     const streakFloor = addDays(startOfDay(today), -60);
     const nutritionFloor = addDays(startOfDay(today), -13); // today + 13 back = 14 days
 
-    const [cards, prog, exState, ready, episodes, goalRows, meals] = await Promise.all([
+    const [cards, prog, exState, ready, episodes, goalRows, meals, review] = await Promise.all([
       // 1. Hero: one 60-day card window covers week counts, dots and streak.
       quietSelect('cards', () =>
         supabase
@@ -323,7 +346,7 @@ export default function StatsScreen({ navigation }) {
       quietSelect('program state', () =>
         supabase
           .from('agent_program_state')
-          .select('split, week_anchor_date, current_week, program_length_weeks, phase_name, plan_exists')
+          .select('split, week_anchor_date, current_week, program_length_weeks, phase_name, plan_exists, created_at')
           .eq('status', 'active')
           .maybeSingle(),
       ),
@@ -367,6 +390,15 @@ export default function StatsScreen({ navigation }) {
           .select('created_at')
           .gte('created_at', nutritionFloor.toISOString())
           .limit(500),
+      ),
+      // 4b. Latest weekly review: the inline analysis + the countdown anchor.
+      quietSelect('latest review', () =>
+        supabase
+          .from('weekly_reviews')
+          .select('created_at, week_start_date, week_end_date, analysis_payload')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
       ),
     ]);
 
@@ -416,6 +448,8 @@ export default function StatsScreen({ navigation }) {
     setWeekEpisodes(eps.filter((e) => e.period_type === 'week').slice(0, 4));
     setMonthEpisode(eps.find((e) => e.period_type === 'month') || null);
 
+    setLatestReview(review && review.created_at ? review : null);
+
     setGoals(Array.isArray(goalRows) ? goalRows.filter((g) => g && g.goal_text) : []);
 
     if (Array.isArray(meals)) {
@@ -450,14 +484,25 @@ export default function StatsScreen({ navigation }) {
     if (aliveRef.current) setRefreshing(false);
   };
 
-  // ── Manual weekly review (kept from the old screen — intentionally manual).
-  // The Sunday Strategist force path is unchanged; we just restyle its button.
+  // ── Manual weekly review — server-side generation (weekly-review edge fn,
+  // gemini-2.5-pro). The button only shows when the 7-day clock has unlocked;
+  // the function re-checks the same clock server-side, so a stale client can
+  // never force an early review.
   const runWeeklyReview = async () => {
     if (reviewRunning) return;
     setReviewRunning(true);
     try {
-      Alert.alert('Weekly review', 'Analyzing your week — this may take a moment.');
-      await SundayStrategistService.checkAndRunSundayAnalysis(true, devPremiumOverride);
+      const { data: userData } = await supabase.auth.getUser();
+      const uid = userData?.user?.id;
+      if (!uid) throw new Error('not signed in');
+      const { data, error } = await supabase.functions.invoke('weekly-review', {
+        body: { user_id: uid, date: localDateStr(new Date()) },
+      });
+      if (error) throw error;
+      if (data?.eligible === false) {
+        // Client clock was stale — the server said locked; refresh quietly.
+        console.warn('[StatsScreen] weekly review locked server-side:', data?.days_remaining);
+      }
       await loadAll();
     } catch (e) {
       console.warn('[StatsScreen] weekly review failed:', e?.message || e);
@@ -466,6 +511,13 @@ export default function StatsScreen({ navigation }) {
       if (aliveRef.current) setReviewRunning(false);
     }
   };
+
+  // Countdown anchor: latest review's created_at, else the active program's
+  // created_at (first week after onboarding), else no gate to show at all.
+  const reviewLock = reviewEligibility(
+    latestReview?.created_at || program?.created_at || null,
+    localDateStr(new Date()),
+  );
 
   // ── Coach insights: at most one per section, all derived from loaded state.
   // Each is { text, seed } or null; tapping pre-seeds the Coach composer
@@ -853,20 +905,96 @@ export default function StatsScreen({ navigation }) {
     );
   };
 
-  const renderReviews = () => (
-    <View>
-      {monthEpisode ? renderEpisode(monthEpisode, true, 0) : null}
-      {weekEpisodes.length === 0 && !monthEpisode ? (
-        <EmptyLine text="No weekly reviews yet — they appear after your first full week." />
-      ) : (
-        weekEpisodes.map((ep, i) => renderEpisode(ep, false, monthEpisode ? i + 1 : i))
-      )}
+  // Latest weekly-review analysis (weekly_reviews.analysis_payload), rendered
+  // inline at the top of the card: overview paragraph, one compact stats line,
+  // focus rows (≤3, hairline-separated), flags muted. Shape-tolerant — any
+  // missing field just doesn't render.
+  const renderLatestReview = () => {
+    const p = latestReview?.analysis_payload;
+    if (!p || typeof p !== 'object') return null;
+    const range = [fmtShortDate(latestReview.week_start_date), fmtShortDate(latestReview.week_end_date)]
+      .filter(Boolean)
+      .join(' – ');
+    const a = p.adherence || {};
+    const statBits = [
+      typeof a.sessions_done === 'number' && typeof a.sessions_planned === 'number'
+        ? `Sessions ${a.sessions_done}/${a.sessions_planned}`
+        : null,
+      typeof p.load_verdict === 'string' && p.load_verdict
+        ? `Load: ${p.load_verdict.replace(/_/g, ' ')}`
+        : null,
+      typeof p.nutrition?.recorded_days === 'number'
+        ? `Food logged ${p.nutrition.recorded_days} day${p.nutrition.recorded_days === 1 ? '' : 's'}`
+        : null,
+    ].filter(Boolean);
+    const focus = Array.isArray(p.focus_next_week)
+      ? p.focus_next_week.filter((f) => typeof f === 'string' && f).slice(0, 3)
+      : [];
+    const flags = Array.isArray(p.flags) ? p.flags.filter((f) => typeof f === 'string' && f) : [];
+    return (
+      <View style={styles.latestReviewBlock}>
+        <Text style={[styles.groupHeader, { color: colors.textSecondary }]}>
+          {range ? `Latest review · ${range}` : 'Latest review'}
+        </Text>
+        {typeof p.overview === 'string' && p.overview ? (
+          <Text style={[styles.episodeSummary, { color: colors.text }]}>{p.overview}</Text>
+        ) : null}
+        {statBits.length > 0 ? (
+          <Text style={[styles.reviewStatsLine, { color: colors.textSecondary }]}>
+            {statBits.join(' · ')}
+          </Text>
+        ) : null}
+        {focus.map((f, i) => (
+          <View key={`focus-${i}`} style={[styles.reviewFocusRow, rowDivider]}>
+            <Text style={[styles.reviewFocusText, { color: colors.text }]} numberOfLines={2}>
+              {f}
+            </Text>
+          </View>
+        ))}
+        {flags.length > 0 ? (
+          <Text style={[styles.reviewFlagsText, { color: colors.textSecondary }]}>
+            {flags.join(' · ')}
+          </Text>
+        ) : null}
+      </View>
+    );
+  };
+
+  // The gate row: locked → 7 small day-dots filling as days elapse (no gold,
+  // not pressable); unlocked → the gold-accent button (this section's single
+  // gold moment beyond the kicker). No anchor at all (no program, no reviews)
+  // → nothing to gate, so nothing renders.
+  const renderReviewGate = () => {
+    if (reviewLock.state === 'locked') {
+      return (
+        <View style={[styles.reviewLockRow, rowDivider]}>
+          <View style={styles.reviewLockDots}>
+            {Array.from({ length: REVIEW_INTERVAL_DAYS }, (_, i) => (
+              <View
+                key={i}
+                style={[
+                  styles.reviewLockDot,
+                  i < reviewLock.elapsed
+                    ? { backgroundColor: colors.textSecondary, borderColor: 'transparent' }
+                    : { backgroundColor: 'transparent', borderColor: hairline },
+                ]}
+              />
+            ))}
+          </View>
+          <Text style={[styles.reviewLockText, { color: colors.textSecondary }]}>
+            {`Weekly review unlocks in ${reviewLock.remaining} day${reviewLock.remaining === 1 ? '' : 's'}`}
+          </Text>
+        </View>
+      );
+    }
+    if (reviewLock.state !== 'unlocked') return null;
+    return (
       <PressableScale
         onPress={runWeeklyReview}
         disabled={reviewRunning}
         style={[
           styles.reviewButton,
-          { borderColor: hairline },
+          { borderColor: reviewRunning ? hairline : GOLD },
           reviewRunning && styles.reviewButtonRunning,
         ]}
       >
@@ -874,16 +1002,29 @@ export default function StatsScreen({ navigation }) {
           <ActivityIndicator size="small" color={colors.textSecondary} style={styles.reviewButtonIcon} />
         ) : (
           <Ionicons
-            name="refresh-outline"
+            name="sparkles-outline"
             size={type.label.fontSize}
-            color={colors.textSecondary}
+            color={GOLD}
             style={styles.reviewButtonIcon}
           />
         )}
-        <Text style={[styles.reviewButtonText, { color: colors.textSecondary }]}>
-          Run weekly review
+        <Text style={[styles.reviewButtonText, { color: reviewRunning ? colors.textSecondary : GOLD }]}>
+          {reviewRunning ? 'Reviewing your week…' : 'Run weekly review'}
         </Text>
       </PressableScale>
+    );
+  };
+
+  const renderReviews = () => (
+    <View>
+      {renderLatestReview()}
+      {monthEpisode ? renderEpisode(monthEpisode, true, 0) : null}
+      {weekEpisodes.length === 0 && !monthEpisode && !latestReview?.analysis_payload ? (
+        <EmptyLine text="No weekly reviews yet — they appear after your first full week." />
+      ) : (
+        weekEpisodes.map((ep, i) => renderEpisode(ep, false, monthEpisode ? i + 1 : i))
+      )}
+      {renderReviewGate()}
     </View>
   );
 
@@ -1267,8 +1408,51 @@ const styles = StyleSheet.create({
     letterSpacing: 0,
     lineHeight: 21,
   },
+  // Latest weekly-review analysis block (top of the reviews card).
+  latestReviewBlock: {
+    paddingBottom: space.sm,
+  },
+  reviewStatsLine: {
+    ...type.caption,
+    ...TABULAR,
+    marginTop: space.sm,
+  },
+  reviewFocusRow: {
+    marginTop: space.sm,
+    paddingTop: space.sm,
+  },
+  reviewFocusText: {
+    ...type.caption,
+  },
+  reviewFlagsText: {
+    ...type.caption,
+    marginTop: space.sm,
+    fontStyle: 'italic',
+  },
+  // Locked gate: 7 quiet day-dots + countdown line. No gold, not pressable.
+  reviewLockRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: space.md,
+    paddingTop: space.md,
+  },
+  reviewLockDots: {
+    flexDirection: 'row',
+    gap: space.xs,
+  },
+  reviewLockDot: {
+    width: 8,
+    height: 8,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+  },
+  reviewLockText: {
+    ...type.caption,
+  },
   reviewButton: {
-    // Ghost / quiet — deliberately NOT gold; the hero number is the only glow.
+    // Unlocked: the gold-accent moment of this section (border + text only —
+    // gold is never a fill; the hero number stays the only glow).
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
