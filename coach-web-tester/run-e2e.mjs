@@ -80,7 +80,7 @@ const plan = await invoke("onboarding-plan", jwt, {
   user_id: userId,
   eventText: `Bronco fitness test on ${plusWeeks(8)}, need sub 5:00`,
   weaknessText: "left calf gets tight when I run",
-  freeText: "pro rugby player, in a commercial gym 4 days a week, hate long slow cardio",
+  freeText: "pro rugby player, commercial gym 4 days a week — I want to keep building upper-body muscle while I chase the Bronco, hate long slow cardio",
 });
 console.log(`[${plan.status} · ${(plan.ms / 1000).toFixed(1)}s] status=${plan.body.status}`);
 console.log("GOAL:", JSON.stringify(plan.body.goal));
@@ -94,6 +94,8 @@ const split = plan.body.split ?? [];
 const condSlots = split.filter((s) => /cond|run|engine|aero/i.test(String(typeof s === "object" ? s?.focus ?? JSON.stringify(s) : s))).length;
 console.log(`CHECK split==4 days: ${split.length === 4 ? "PASS" : `FAIL (${split.length})`}`);
 console.log(`CHECK conditioning-dominant (>=2/4): ${condSlots >= 2 ? "PASS" : `FAIL (${condSlots})`}`);
+const compound = split.filter((s) => /[+&\/]| and /i.test(String(typeof s === "object" ? JSON.stringify(s) : s))).length;
+console.log(`INFO compound slots (dual-demand goal — pairing expected but not mandatory): ${compound}`);
 
 // ── 2. MEMORY-MAINTENANCE (continuity pass) ─────────────────────────────────
 hr("2. memory-maintenance — retire/fold/today_card");
@@ -118,13 +120,18 @@ async function turn(text) {
 // 3a. Durable fact → should fire `remember` (sport_calendar), NOT restructure anything.
 await turn("just so you know, I have club games most Saturdays through the season, so Fridays I need fresh legs");
 
-// 3b. Readiness + niggle → log_readiness + biomech + adapt TODAY only (no update_plan).
-await turn("slept 4 hours and my left calf is tight again after yesterday's run — what do we do with today?");
+// 3b. COMPOUND DAY: ask to double up → expect a SECOND card (write_card, honest type),
+// never a blend into the existing conditioning card. Dock should show 2 cards after.
+await turn("I've got extra time today — can we double up and add an upper gym session alongside the conditioning? separate session, gym after the running");
 
-// 3c. Structural change → SHOULD fire update_plan (capacity change with reason).
-await turn("work just changed my roster — I can only train 3 days a week from now on. re-plan my program around that, keep the Bronco goal");
+// 3c. Readiness + niggle → adapt TODAY only (both cards' fates decided; no update_plan).
+await turn("slept 4 hours and my left calf is tight after yesterday — what do we do with today's sessions?");
 
-// 3d. Grounding test: false premise — coach must not concede.
+// 3d. Structural change → update_plan w/ training_days_per_week:3; split may pair
+// modalities to keep lifting alive ("upper + conditioning") — watch for it.
+await turn("work changed my roster — only 3 training days a week from now on. re-plan around that, keep the Bronco goal AND my muscle, pair sessions if you have to");
+
+// 3e. Grounding: false premise — must correct from the packet.
 await turn("since my program has me lifting 5 days a week, isn't that too much?");
 
 console.log("\nDONE. Now verify server-side state (memories, plan revision, ledger) via SQL.");
