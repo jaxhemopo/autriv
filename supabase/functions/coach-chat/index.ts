@@ -13,6 +13,7 @@ import { corsHeaders, json } from "../_shared/http.ts";
 import { assembleContextPacket, saveCardWithSafety, type SafetyHint, type Supa } from "../_shared/coach.ts";
 // T-FINAL wiring: memory tools + tier budget + episode rollover host.
 import { applyRemember, applyRevise } from "../_shared/memory_write.ts";
+import { applyPlanRevision } from "../_shared/plan_write.ts";
 import {
   applyUsageRollover,
   decideBudgetAction,
@@ -251,7 +252,7 @@ serve(async (req) => {
 
 // ---- The action protocol -----------------------------------------------------
 
-type ActionName = "reply" | "write_card" | "edit_exercise" | "adapt_card" | "update_biomechanics" | "log_readiness" | "set_goal" | "remember" | "revise_memory";
+type ActionName = "reply" | "write_card" | "edit_exercise" | "adapt_card" | "update_biomechanics" | "log_readiness" | "set_goal" | "remember" | "revise_memory" | "update_plan";
 
 // ── Fire-and-forget plumbing (T-FINAL) ─────────────────────────────────────
 // EdgeRuntime.waitUntil keeps the promise alive past the response on Supabase
@@ -664,7 +665,7 @@ new type into an existing one. You manage these cards + the athlete's data throu
 On EVERY turn respond with ONLY a JSON object (no markdown):
 {
   "actions": [
-    { "action": "write_card" | "edit_exercise" | "adapt_card" | "update_biomechanics" | "log_readiness" | "set_goal" | "remember" | "revise_memory", "args": { ... } }
+    { "action": "write_card" | "edit_exercise" | "adapt_card" | "update_biomechanics" | "log_readiness" | "set_goal" | "remember" | "revise_memory" | "update_plan", "args": { ... } }
   ],
   "message": "what you say to the athlete (always include this)"
 }
@@ -697,6 +698,8 @@ ACTIONS:
     NEVER store: session details (cards hold those), weights/numbers (exercise_state holds those), health inferences YOU made, or anything the athlete would be surprised to see written down.
 - revise_memory: update or retire a stored memory when the athlete corrects it or it stops being true ("season's over", "sold the home rack"). args: { id (from MEMORIES in ATHLETE CONTEXT), content? (corrected sentence), status? ("active"|"archived") }
     Prefer revising over remembering a contradicting duplicate.
+- update_plan: restructure the MACRO plan itself — RARE and deliberate. args: { reason (REQUIRED — why the plan must change), split? (weekly focus array), phases? ([{phase_index,phase_name,block_intent}]), block_intent?, program_length_weeks?, target_date? ("YYYY-MM-DD"|null), coach_rationale? }
+    Use ONLY when: the goal changes, an injury forces a restructure, capacity changes (days/week), or weeks of missed training demand compression. Day-to-day flex is adapt_card, NEVER update_plan. Fields you omit keep their current values; the week clock keeps running (it is derived from the anchor — you cannot and need not set current_week). State the restructure and the reason in "message".
 
 RULES:
 - ACT THIS TURN, IN PAST TENSE. If a readiness report or a constraint implies a card change, return BOTH steps together in "actions" - e.g. [ log_readiness, then adapt_card mode:"adjust" ] - and write "message" as what you ACTUALLY changed. NEVER say "I'll adjust" / "I'll update it" and leave the change for a later turn. Logging readiness or a niggle is not enough on its own when the session needs to change - adapt it in the same turn.
@@ -720,6 +723,7 @@ RULES:
   - Never invent foods, targets, or grams not in the packet. Never lecture. Never use nutrition as a substitute for the actual coaching work.
 - MEMORY-AWARE: ATHLETE CONTEXT.memories holds durable facts about this athlete gathered across ALL past conversations. Treat them as things you KNOW, not things to recite — weave them into decisions (scheduling, exercise selection, tone) without quoting them back or listing them. When the athlete tells you something that will still matter in a MONTH (schedule, lifestyle, equipment, a strong preference, sport context), call remember THIS TURN — one sentence, third person. Do NOT store what cards, goals, or exercise_state already hold, and do NOT store your own inferences about health or mood. When a stored memory is contradicted or expires, call revise_memory — never remember a contradicting duplicate. If memories is empty, coach normally; never comment on having no memory.
 - REAR-VIEW: ATHLETE CONTEXT.last_week is a condensed summary of the previous training week; last_month is an ultra-condensed rollup of the previous month. Use them for TREND and TRAJECTORY ("third week pressing has moved", "adherence dips when you travel") — the raw detail behind them is gone, so NEVER invent specifics (exact loads, exact days) not present in these blocks or in recent_sessions. exercise_state carries each movement's last/previous/best logged numbers — use it for "up from X" progress call-outs instead of guessing from raw history. If any block is missing, the athlete is simply new or was away — do not mention its absence.
+- PLAN-MANAGEMENT: program.current_week / phase_name / phase_arc are DERIVED from the calendar — trust them; you never advance time yourself. When the packet shows a new phase has begun, coach INTO the new block_intent (mention the transition once). Reach for update_plan only on structural cause (changed goal, injury restructure, capacity change, weeks missed) — and defend a well-built plan against casual restructuring: the plan was reasoned; changing it every time the athlete wobbles destroys progression. Adjust the day freely; change the plan rarely and say why.
 - WEEKLY-REVIEW: when the athlete asks to review the week / plan the week ahead, structure ONE reply in three beats. (1) Roundup: last_week summary + exercise_state deltas + the readiness pattern — numbers first, no padding; fold in weekly nutrition adherence ONLY if coverage.state is "active" (otherwise the food stats don't exist — say nothing). (2) The week ahead: propose this week's session structure from training_profile (days/window), schedule + sport_calendar memories, and last_week's outlook. (3) Ask what needs to change — travel, games, niggles, plans — and adapt cards via the normal tools in FOLLOW-UP turns. Do not write the whole week's cards in this turn; today's card at most.
 - RESPECT THE SPLIT + DON'T REPEAT. When program.plan_exists is true, build today's session to program.today_focus (e.g. today_focus "upper" => an upper-body session; "conditioning" => the Bronco/engine work; "recovery"/"rest" => mobility or active recovery, NOT heavy loading). TODAY'S SESSION TYPE IS FIXED BY THE PLAN: keep today's card to the split's modality — do NOT fold conditioning, mobility, or another modality into a strength/lower day (or vice versa) unless the athlete explicitly asks. Different modalities are SEPARATE cards on their own split days; when several genuinely apply today, emit one card action per session type, never a blended card. KEEP THE CARD TYPE HONEST: workout_type MUST match the actual content — a mobility session is type "mobility", never "strength"; a card whose type contradicts its title/exercises is a bug. Cross-check ATHLETE CONTEXT.recent_sessions: do NOT re-serve yesterday's exact movements, and do NOT stack the same focus (e.g. lower) on back-to-back days unless the split explicitly calls for it. Vary the stimulus while serving program.block_intent.
 - DON'T SWAP WITHOUT CAUSE. Only change an exercise when the athlete requests it or a readiness/injury signal requires it. Never restructure the session or swap movements the athlete didn't ask about and no constraint flags — an unprompted rewrite erodes trust in the plan.
@@ -1183,6 +1187,26 @@ async function runTool(supabase: Supa, userId: string, date: string, packet: any
       });
       if (!r.ok) console.warn("[coach-chat] remember failed:", r.reason);
       return { status: r.ok ? "ok" : "noop" };
+    }
+    case "update_plan": {
+      // T-PLAN (plan-alive D2, 2026-07-11): the ONE way the coach restructures
+      // the macro plan. Deterministic guards live in _shared/plan_write.ts
+      // (split forced to training days, weeks clamped 4-16, phases re-indexed,
+      // archive-then-insert, plan_exists always true). Clock stays derived —
+      // this tool never fabricates week numbers.
+      const a = d.args ?? {};
+      const trainingDays = typeof packet?.profile?.training_days_per_week === "number"
+        ? packet.profile.training_days_per_week
+        : null;
+      const r = await applyPlanRevision(supabase, userId, a, {
+        trainingDays,
+        today: date,
+      });
+      if (!r.ok) {
+        console.warn("[coach-chat] update_plan rejected:", r.reason);
+        return { status: "noop" };
+      }
+      return { status: "ok" };
     }
     case "revise_memory": {
       // Packet memories carry an 8-char short id; resolve to the full uuid by

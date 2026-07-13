@@ -42,6 +42,22 @@ const WEEK_MS = 604800000;
 export type GoalArchetype = "event" | "target" | "timeframe" | "open";
 export const GOAL_ARCHETYPES: readonly GoalArchetype[] = ["event", "target", "timeframe", "open"];
 
+// Per-exercise logging vocabulary (mirrors coach-chat's write_card contract +
+// CoachScreen's log_type reader). Single source of truth for the card parser.
+export type CardLogType = "weight_reps" | "distance_time" | "time" | "reps" | "none";
+export const CARD_LOG_TYPES: readonly CardLogType[] = [
+  "weight_reps",
+  "distance_time",
+  "time",
+  "reps",
+  "none",
+];
+
+// Goal-fit modality (D4, docs/plan-alive-system.md §1): the plan prompt derives
+// the split's modality MIX from the goal archetype+metric so a running-test
+// goal can never receive a lifter's split by default.
+export type GoalModality = "conditioning" | "strength" | "balanced";
+
 export interface GoalResult {
   archetype: GoalArchetype;
   goal_text: string;
@@ -69,6 +85,7 @@ export interface PlanPhase {
 export interface TodayCardExercise {
   name: string;
   prescription: string;
+  log_type?: CardLogType; // absent when the model omitted it or emitted garbage (client infers)
 }
 
 export interface TodayCard {
@@ -507,6 +524,48 @@ export function parseWeaknessResponse(raw: unknown): ParseEnvelope<WeaknessResul
   return { ok: true, result: { kind, body_part: null, description: null, focus_text } };
 }
 
+// ── Goal-fit modality detection (D4) ──────────────────────────────────────────
+
+// Conditioning-flavoured goal markers: running/engine tests and aerobic events.
+const CONDITIONING_GOAL_RE =
+  /\b(run(?:ning|s)?|bronco|shuttle|beep|yo\s?yo|5\s?k|10\s?k|marathon|row(?:ing|er)?|erg|hyrox|conditioning|engine|sprint(?:s|ing)?)\b/i;
+
+// Strength-flavoured goal markers: the big lifts and strength-test vocabulary.
+const STRENGTH_GOAL_RE =
+  /\b(squat(?:s|ting)?|bench|deadlift(?:s|ing)?|press(?:es|ing)?|1\s?rm|total|strength)\b/i;
+
+/**
+ * Classify the goal's dominant modality from goal_text + metric.
+ * Conditioning wins ties (an engine-test goal that mentions lifting still needs
+ * a conditioning-dominant runway); no marker at all ⇒ balanced. Pure, null-safe.
+ * Separators (snake_case metrics like "5k_time", hyphens, colons) normalize to
+ * spaces first — underscores are word chars and would silently defeat \b.
+ */
+export function goalModality(goalText: unknown, metric: unknown): GoalModality {
+  const hay = `${typeof goalText === "string" ? goalText : ""} ${
+    typeof metric === "string" ? metric : ""
+  }`.toLowerCase().replace(/[_\-:/]+/g, " ");
+  if (CONDITIONING_GOAL_RE.test(hay)) return "conditioning";
+  if (STRENGTH_GOAL_RE.test(hay)) return "strength";
+  return "balanced";
+}
+
+/**
+ * The MODALITY MIX directive injected into the plan prompt's split rules.
+ * Dominant modality must own at least ceil(days/2) split slots.
+ */
+export function modalityDirective(modality: GoalModality, days: number): string {
+  const d = normalizeDays(days);
+  const dominant = Math.ceil(d / 2);
+  if (modality === "conditioning") {
+    return `MODALITY MIX — CONDITIONING-DOMINANT: this goal is a running/conditioning test. At least ${dominant} of the ${d} split slots must be running/conditioning sessions forming a week-on-week progression toward the test distance/time; lifting supports the engine, it never dominates the week.`;
+  }
+  if (modality === "strength") {
+    return `MODALITY MIX — STRENGTH-DOMINANT: this goal is a strength test. At least ${dominant} of the ${d} split slots must be strength sessions building the target lift(s); conditioning supports recovery and work capacity, it never dominates the week.`;
+  }
+  return `MODALITY MIX — BALANCED: no single test dominates this goal. Distribute the split sensibly across strength and conditioning; neither modality should crowd out the other.`;
+}
+
 // ── Plan generation: prompt + parser ──────────────────────────────────────────
 
 export interface PlanPromptInput {
@@ -520,9 +579,11 @@ export interface PlanPromptInput {
   safetyHints: { body_part: string; banned_keywords: string[] }[];
   memories: { category: string; content: string }[];
   weaknessNote: string | null; // niggle/focus summary, or null
+  modality?: GoalModality;     // goal-fit mix (D4); defaults to "balanced"
 }
 
 export function buildPlanPrompt(input: PlanPromptInput): { system: string; user: string } {
+  const modality = modalityDirective(input.modality ?? "balanced", input.days);
   const system =
     `You are a strength & conditioning coach designing a macro training plan for one athlete. Use ONLY the athlete facts given; invent nothing about the athlete.
 
@@ -536,13 +597,17 @@ OUTPUT — respond with ONLY a JSON object (no prose, no markdown fence) with th
 
   split: array of strings, EXACTLY ${input.days} entries
       The weekly focus skeleton, one entry per training day, in order. Vocabulary: "upper", "lower", "full-body", "push", "pull", "legs", "conditioning", "mobility", "recovery". ${input.weaknessNote ? "Include one mobility/prehab slot for the flagged weakness." : ""}
+      ${modality}
       Never stack the same heavy lower-body focus on consecutive slots.
 
   coach_rationale: string, ≤ ${RATIONALE_MAX} characters
       Why this plan, in the coach's voice, referencing the goal.
 
-  today_card: { type: string, title: string, coach_note: string, exercises: array of { name: string, prescription: string } }
-      The athlete's FIRST session, consistent with split[0], their level and their equipment. 4–7 exercises. NEVER program any exercise containing a banned keyword listed below. Each prescription uses this exact multiline format:
+  today_card: { type: string, title: string, coach_note: string, exercises: array of { name: string, prescription: string, log_type: string } }
+      The athlete's FIRST session, consistent with split[0], their level and their equipment. 4–7 exercises. NEVER program any exercise containing a banned keyword listed below.
+      type must HONESTLY describe the session and match split[0]: a running/conditioning slot → "conditioning", a mobility slot → "mobility", a rehab slot → "rehab-prehab", otherwise "strength". Never relabel a conditioning session as strength.
+      log_type tags how EACH exercise is logged: "weight_reps" (loaded lifts) | "distance_time" (running/rowing/cycling/loaded carries) | "time" (holds, Z2 blocks, AMRAP efforts) | "reps" (bodyweight rep work) | "none" (mobility/stretch/activation). NEVER weight_reps on an aerobic or mobility movement.
+      Each prescription uses this exact multiline format:
         Setup: <equipment / position>
         Volume: <sets x reps or time>
         Execution: <key cue>
@@ -552,7 +617,8 @@ HARD RULES:
 - Output is JSON only. No prose outside the JSON.
 - Respect the banned keywords absolutely — they come from active severe injuries.
 - Respect equipment access: never program gear the athlete doesn't have.
-- Keep the first session appropriate for the athlete's level; do not test maxes on day one.`;
+- Keep the first session appropriate for the athlete's level; do not test maxes on day one.
+- GROUNDING: the coach_rationale may reference ONLY constraints listed in the ACTIVE INJURIES input below. If none are listed, make no injury or safety claims.`;
 
   const injuries = input.injuries.length
     ? input.injuries.map((i) => `- [${i.severity}] ${i.body_part}: ${i.description}`).join("\n")
@@ -601,7 +667,13 @@ export function validateTodayCard(value: unknown): TodayCard | null {
       const name = capString(ee.name, CARD_EXERCISE_NAME_MAX);
       if (!name) continue;
       const prescription = capString(ee.prescription, CARD_PRESCRIPTION_MAX) ?? "";
-      exercises.push({ name, prescription });
+      // log_type tolerance: keep only a valid enum value; missing/garbage is
+      // omitted (never fails the exercise — the client infers from the name).
+      const logRaw = typeof ee.log_type === "string" ? ee.log_type.trim().toLowerCase() : "";
+      const log_type = (CARD_LOG_TYPES as readonly string[]).includes(logRaw)
+        ? (logRaw as CardLogType)
+        : undefined;
+      exercises.push(log_type ? { name, prescription, log_type } : { name, prescription });
     }
   }
   if (exercises.length === 0) return null;

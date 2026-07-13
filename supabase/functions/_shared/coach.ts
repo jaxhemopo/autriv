@@ -5,6 +5,7 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { projectMemoriesForPacket, rankMemoriesForPacket } from "./memory.ts";
+import { clockDrift, deriveCurrentWeek, derivePhaseFor } from "./plan_clock.ts";
 import { classifyNutritionCoverage, type NutritionCoverage } from "./nutrition_coverage.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -582,7 +583,7 @@ export async function assembleContextPacket(
   const { data: programRow } = await supabase
     .from("agent_program_state")
     .select(
-      "plan_exists, program_length_weeks, current_week, week_anchor_date, phase_index, phase_name, block_intent, target_date, split, coach_rationale",
+      "id, plan_exists, program_length_weeks, current_week, week_anchor_date, phase_index, phase_name, block_intent, target_date, split, phases, coach_rationale",
     )
     .eq("user_id", userId)
     .eq("status", "active")
@@ -607,17 +608,57 @@ export async function assembleContextPacket(
     : null;
   // Build program payload omitting null fields. Cuts tokens when the athlete has no
   // formal plan yet (plan_exists=false today → only that flag ships). Token trim.
+  // THE CLOCK IS DERIVED, NEVER TRUSTED (plan-alive D1, 2026-07-11): stored
+  // current_week/phase rot (a live account sat at week 1 for 18 days). Derive
+  // both from week_anchor_date + phases at read time; the packet always shows
+  // derived truth. Lazy self-heal: when stored values drift, write them back
+  // (once per drift — cheap, keeps legacy readers of the columns honest).
+  const lenWeeks = typeof programRow?.program_length_weeks === "number"
+    ? programRow.program_length_weeks : null;
+  const derivedWeek = deriveCurrentWeek(
+    (programRow?.week_anchor_date as string) ?? null, date, lenWeeks);
+  const derivedPhase = derivePhaseFor(derivedWeek, programRow?.phases ?? null, lenWeeks);
+
   const program: Record<string, unknown> = { plan_exists: programRow?.plan_exists ?? false };
   if (programRow) {
     if (programRow.program_length_weeks != null) program.program_length_weeks = programRow.program_length_weeks;
-    if (programRow.current_week != null) program.current_week = programRow.current_week;
-    if (programRow.phase_index != null) program.phase_index = programRow.phase_index;
-    if (programRow.phase_name) program.phase_name = programRow.phase_name;
-    if (programRow.block_intent) program.block_intent = programRow.block_intent;
+    const weekOut = derivedWeek ?? (programRow.current_week as number | null);
+    if (weekOut != null) program.current_week = weekOut;
+    const phaseIdxOut = derivedPhase?.phase_index ?? (programRow.phase_index as number | null);
+    if (phaseIdxOut != null) program.phase_index = phaseIdxOut;
+    const phaseNameOut = derivedPhase?.phase_name ?? programRow.phase_name;
+    if (phaseNameOut) program.phase_name = phaseNameOut;
+    const intentOut = derivedPhase?.block_intent ?? programRow.block_intent;
+    if (intentOut) program.block_intent = intentOut;
     if (programRow.target_date) program.target_date = programRow.target_date;
     if (split.length > 0) program.split = split;
     if (today_focus) program.today_focus = today_focus;
     if (rationale) program.coach_rationale = rationale;
+    // Compact arc so the coach can SEE the whole plan (~40 tok max).
+    if (Array.isArray(programRow.phases) && programRow.phases.length > 0) {
+      program.phase_arc = (programRow.phases as Record<string, unknown>[])
+        .slice(0, 6)
+        .map((p) => `${p.phase_index ?? "?"}:${String(p.phase_name ?? "").slice(0, 24)}`)
+        .join(" → ");
+    }
+    // Self-heal drift (await: single cheap update, fires ~once/week/user).
+    if (programRow.id && clockDrift(
+      programRow.current_week as number | null,
+      programRow.phase_index as number | null,
+      derivedWeek,
+      derivedPhase?.phase_index ?? null,
+    )) {
+      const heal: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      if (derivedWeek != null) heal.current_week = derivedWeek;
+      if (derivedPhase) {
+        heal.phase_index = derivedPhase.phase_index;
+        heal.phase_name = derivedPhase.phase_name;
+        if (derivedPhase.block_intent) heal.block_intent = derivedPhase.block_intent;
+      }
+      const { error: healErr } = await supabase
+        .from("agent_program_state").update(heal).eq("id", programRow.id);
+      if (healErr) console.warn("[packet] clock self-heal failed:", healErr.message);
+    }
   }
 
   // Proactive safety: compute banned-movement keywords from severe injuries so the

@@ -21,7 +21,9 @@ import {
   fallbackSplit,
   forceSplitLength,
   getUrlDryRun,
+  goalModality,
   isValidUUID,
+  modalityDirective,
   mergeOnboardingTags,
   normalizeDays,
   normalizeDeadline,
@@ -413,8 +415,8 @@ Deno.test("buildProgramStateInsert - exact column names + values", () => {
   const plan = {
     program_length_weeks: 8,
     phases: [
-      { phase_index: 0, phase_name: "Base", block_intent: "Foundations." },
-      { phase_index: 1, phase_name: "Build", block_intent: "Load." },
+      { phase_index: 1, phase_name: "Base", block_intent: "Foundations." },
+      { phase_index: 2, phase_name: "Build", block_intent: "Load." },
     ],
     split: ["upper", "lower", "full-body"],
     coach_rationale: "Why.",
@@ -427,7 +429,7 @@ Deno.test("buildProgramStateInsert - exact column names + values", () => {
     program_length_weeks: 8,
     current_week: 1,
     week_anchor_date: "2026-07-10",
-    phase_index: 0,
+    phase_index: 1,
     phase_name: "Base",
     block_intent: "Foundations.",
     target_date: "2026-09-01",
@@ -524,4 +526,104 @@ Deno.test("buildPlanPrompt - no weakness → no forced mobility instruction", ()
     weaknessNote: null,
   });
   assert(!system.includes("Include one mobility/prehab slot"));
+});
+
+// ── goalModality (D4 goal-fit allocation) ─────────────────────────────────────
+
+Deno.test("goalModality - conditioning-flavoured goals", () => {
+  assertEquals(goalModality("sub-5:00 Bronco", null), "conditioning");
+  assertEquals(goalModality("run a sub-20 5k", "5k_time"), "conditioning");
+  assertEquals(goalModality("HYROX in October", null), "conditioning");
+  assertEquals(goalModality("pass the beep test for trials", null), "conditioning");
+  assertEquals(goalModality("build a bigger engine for footy", null), "conditioning");
+  assertEquals(goalModality("2k erg under 7 minutes", null), "conditioning");
+  assertEquals(goalModality("", "yo-yo_test_level"), "conditioning");
+  assertEquals(goalModality("marathon next year", null), "conditioning");
+});
+
+Deno.test("goalModality - strength-flavoured goals", () => {
+  assertEquals(goalModality("140kg back squat", "back_squat_1rm"), "strength");
+  assertEquals(goalModality("bench 100kg", null), "strength");
+  assertEquals(goalModality("bigger deadlift", null), "strength");
+  assertEquals(goalModality("hit a 500kg powerlifting total", null), "strength");
+  assertEquals(goalModality("get stronger overall", "strength"), "strength");
+});
+
+Deno.test("goalModality - conditioning wins ties; no marker → balanced", () => {
+  // An engine-test goal that mentions lifting still needs a conditioning runway.
+  assertEquals(goalModality("sub-5 Bronco but keep my squat", null), "conditioning");
+  assertEquals(goalModality("get fitter and feel better", null), "balanced");
+  assertEquals(goalModality(null, null), "balanced");
+  // Word boundaries: no false positives from substrings.
+  assertEquals(goalModality("handle pressure better in games", null), "balanced");
+  assertEquals(goalModality("grow my crown of thorns collection", null), "balanced");
+});
+
+Deno.test("modalityDirective - dominant modality owns ceil(days/2) slots", () => {
+  const c = modalityDirective("conditioning", 5);
+  assert(c.includes("CONDITIONING-DOMINANT"));
+  assert(c.includes("At least 3 of the 5"));
+  const s = modalityDirective("strength", 4);
+  assert(s.includes("STRENGTH-DOMINANT"));
+  assert(s.includes("At least 2 of the 4"));
+  assert(modalityDirective("balanced", 3).includes("BALANCED"));
+});
+
+Deno.test("buildPlanPrompt - carries the modality directive (default balanced)", () => {
+  const base = {
+    todayIso: TODAY,
+    goal: { archetype: "event" as const, goal_text: "sub-5:00 Bronco", metric: "bronco_time", target_value: "5:00", deadline: "2026-08-17" },
+    level: null,
+    equipment: null,
+    days: 4,
+    sessionMinutes: null,
+    injuries: [],
+    safetyHints: [],
+    memories: [],
+    weaknessNote: null,
+  };
+  const cond = buildPlanPrompt({ ...base, modality: "conditioning" }).system;
+  assert(cond.includes("CONDITIONING-DOMINANT"));
+  assert(cond.includes("At least 2 of the 4"));
+  const dflt = buildPlanPrompt(base).system; // modality omitted → balanced
+  assert(dflt.includes("MODALITY MIX — BALANCED"));
+});
+
+Deno.test("buildPlanPrompt - grounding rule + log_type + honest-type card schema", () => {
+  const { system } = buildPlanPrompt({
+    todayIso: TODAY,
+    goal: { archetype: "open", goal_text: "get fit", metric: null, target_value: null, deadline: null },
+    level: null,
+    equipment: null,
+    days: 3,
+    sessionMinutes: null,
+    injuries: [],
+    safetyHints: [],
+    memories: [],
+    weaknessNote: null,
+  });
+  assert(system.includes("GROUNDING"));
+  assert(system.includes("ONLY constraints listed in the ACTIVE INJURIES input"));
+  assert(system.includes("make no injury or safety claims"));
+  assert(system.includes("log_type: string"));
+  assert(system.includes('"weight_reps"'));
+  assert(system.includes('"distance_time"'));
+  assert(system.includes("type must HONESTLY describe the session and match split[0]"));
+});
+
+Deno.test("validateTodayCard - log_type tolerance: valid kept, garbage omitted", () => {
+  const c = validateTodayCard({
+    title: "Session 1",
+    exercises: [
+      { name: "Goblet Squat", prescription: "x", log_type: "weight_reps" },
+      { name: "Tempo Run", prescription: "y", log_type: "Distance_Time" }, // normalized
+      { name: "Plank", prescription: "z", log_type: "sets_of_pain" },      // invalid → omitted
+      { name: "Dead Bug", prescription: "w" },                              // missing → omitted
+    ],
+  });
+  assert(c !== null);
+  assertEquals(c!.exercises[0].log_type, "weight_reps");
+  assertEquals(c!.exercises[1].log_type, "distance_time");
+  assertStrictEquals(c!.exercises[2].log_type, undefined);
+  assertStrictEquals(c!.exercises[3].log_type, undefined);
 });

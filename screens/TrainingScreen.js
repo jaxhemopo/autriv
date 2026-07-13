@@ -306,6 +306,23 @@ const TrainingScreen = ({ navigation }) => {
       })
       .catch(() => {});
 
+    // Daily continuity (D3, docs/plan-alive-system.md): memory-maintenance
+    // ensures today's card exists server-side (no-ops cheaply when the card
+    // already exists, on rest days, or with no plan). Fired now, awaited AFTER
+    // the normal fetches with a 4s cap — the screen renders immediately from
+    // current data, then refetches this week's cards once so a freshly
+    // generated card appears on THIS load, not the next focus.
+    const maintenancePromise = supabase.auth
+      .getUser()
+      .then(({ data }) => {
+        const uid = data?.user?.id;
+        if (!uid) return null;
+        return supabase.functions.invoke('memory-maintenance', {
+          body: { user_id: uid, date: todayYmd },
+        });
+      })
+      .catch(() => null);
+
     let state = null;
     try {
       const { data, error } = await supabase.from('agent_program_state').select('*');
@@ -407,6 +424,29 @@ const TrainingScreen = ({ navigation }) => {
     ]);
 
     setAgentLoaded(true);
+
+    // D3 continuity, part 2: wait for memory-maintenance (max 4s — a timeout
+    // just means the card shows on the next load), then refetch this week's
+    // cards once. Quietly tolerant: any failure leaves the rendered state as-is.
+    await Promise.race([
+      maintenancePromise,
+      new Promise((resolve) => setTimeout(resolve, 4000)),
+    ]);
+    try {
+      const { data, error } = await supabase
+        .from('agent_workout_cards')
+        .select('*')
+        .gte('card_date', toLocalYMD(weekStart))
+        .lte('card_date', toLocalYMD(addDays(weekStart, 6)))
+        .order('created_at', { ascending: true });
+      if (error) {
+        console.warn('[TrainingScreen] post-maintenance refetch error:', error.message);
+      } else {
+        setAgentCards(Array.isArray(data) ? data : []);
+      }
+    } catch (err) {
+      console.warn('[TrainingScreen] post-maintenance refetch threw:', err?.message || err);
+    }
   }, []);
 
   // Refetch on focus so "Mark done" in Coach reflects here immediately.

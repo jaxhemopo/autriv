@@ -57,6 +57,7 @@ import {
   fallbackGoal,
   forceSplitLength,
   getUrlDryRun,
+  goalModality,
   mergeOnboardingTags,
   normalizeDays,
   normalizePlanText,
@@ -396,6 +397,9 @@ serve(async (req) => {
     let plan: ProgramStatePlan;
     let card: TodayCard | null = null;
     {
+      // D4 goal-fit: derive the modality MIX from archetype+metric BEFORE the
+      // call so a running-test goal can never receive a lifter's split.
+      const modality = goalModality(goal.goal_text, goal.metric);
       const { system, user } = buildPlanPrompt({
         todayIso: nowIso,
         goal,
@@ -407,6 +411,7 @@ serve(async (req) => {
         safetyHints,
         memories,
         weaknessNote,
+        modality,
       });
       const raw = await callPlanModel(system, user);
       const parsed = raw === null ? null : parsePlanResponse(raw);
