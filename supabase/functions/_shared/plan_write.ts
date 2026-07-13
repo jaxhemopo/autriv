@@ -3,7 +3,9 @@
 // Design decision D2 (docs/plan-alive-system.md §1): one guarded tool,
 // `update_plan`, for structural revisions (goal change, injury restructure,
 // missed-weeks compression, capacity change). Deterministic server-side
-// guards mirror onboarding-plan/pure.ts: split forced to training_days,
+// guards mirror onboarding-plan/pure.ts: split forced to training_days
+// (a training_days_per_week in the revision overrides the profile value and
+// is written back to user_profiles best-effort after the insert),
 // weeks clamped 4..16, phases validated/re-indexed 1-based, target_date
 // future-or-null, archive-then-insert (never mutate history), plan_exists
 // always true. NOT used for phase ticks — plan_clock's derivation handles
@@ -34,6 +36,12 @@ export const RATIONALE_MAX = 400;
 export const REASON_MAX = 200;
 export const MAX_PHASES = 6;
 
+// Capacity floor for the update_plan tool — matches the DB CHECK on
+// user_profiles.training_days_per_week (2..7, see
+// 20260702_user_profiles_training_profile.sql). Stricter than
+// MIN_TRAINING_DAYS (which only guards split forcing).
+export const CAPACITY_MIN_DAYS = 2;
+
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 export interface RevisionPhase {
@@ -48,6 +56,7 @@ export interface RevisionPhase {
 /** The validated, guard-clamped revision. Absent fields = "keep current". */
 export interface PlanRevision {
   reason: string;
+  training_days_per_week?: number; // capacity change — overrides ctx.trainingDays for split forcing
   split?: string[];
   phases?: RevisionPhase[];
   block_intent?: string | null;
@@ -69,6 +78,7 @@ export type ValidatePlanResult =
 
 export interface PlanRevisionSummary {
   split: string[];
+  days: number; // effective training days = split length of the new row
   length_weeks: number | null;
   phase_name: string | null;
   block_intent: string | null;
@@ -151,6 +161,7 @@ function posInt(value: unknown): number | null {
 // ── validatePlanRevision (pure) ───────────────────────────────────────────────
 
 const SUBSTANTIVE_FIELDS = [
+  "training_days_per_week",
   "split",
   "phases",
   "block_intent",
@@ -164,7 +175,12 @@ const SUBSTANTIVE_FIELDS = [
  * fields (the coach gets the reason back and can retry); unknown fields are
  * stripped by construction. Guards:
  *   - reason: REQUIRED nonempty string, capped at 200 chars
- *   - split: array only; forced to EXACTLY trainingDays entries (default 3)
+ *   - training_days_per_week: finite number only; rounded; must land in 2..7
+ *     (the user_profiles DB CHECK floor — 1 is rejected).
+ *     When present it is the EFFECTIVE trainingDays for split forcing (the
+ *     capacity-change path — ctx.trainingDays is the OLD profile value)
+ *   - split: array only; forced to EXACTLY the effective trainingDays entries
+ *     (training_days_per_week if given, else ctx.trainingDays, default 3)
  *   - program_length_weeks: finite number only; rounded + clamped 4..16
  *   - target_date: null (clears) or YYYY-MM-DD strictly in the future
  *   - phases: ≥1 valid {phase_name, block_intent?}; re-indexed 1-based; cap 6;
@@ -188,11 +204,34 @@ export function validatePlanRevision(
   }
   const revision: PlanRevision = { reason };
 
+  // Capacity change — validated FIRST so it can drive split forcing below.
+  if (a.training_days_per_week !== undefined) {
+    const n = a.training_days_per_week;
+    if (typeof n !== "number" || !Number.isFinite(n)) {
+      return {
+        ok: false,
+        reason: "training_days_per_week must be a number between 2 and 7",
+      };
+    }
+    const i = Math.round(n);
+    if (i < CAPACITY_MIN_DAYS || i > MAX_TRAINING_DAYS) {
+      return {
+        ok: false,
+        reason: `training_days_per_week must be between ${CAPACITY_MIN_DAYS} and ${MAX_TRAINING_DAYS} (matches the user_profiles DB constraint)`,
+      };
+    }
+    revision.training_days_per_week = i;
+  }
+
+  // Effective capacity for split forcing: a new training_days_per_week in this
+  // same revision overrides the (stale) profile value in ctx.
+  const effectiveDays = revision.training_days_per_week ?? ctx.trainingDays;
+
   if (a.split !== undefined) {
     if (!Array.isArray(a.split)) {
       return { ok: false, reason: "split must be an array of focus strings" };
     }
-    revision.split = forceSplitLength(a.split, ctx.trainingDays);
+    revision.split = forceSplitLength(a.split, effectiveDays);
   }
 
   if (a.program_length_weeks !== undefined) {
@@ -288,6 +327,9 @@ export function validatePlanRevision(
  * row (column names mirror 20260623_agentic_coach_phase_a_program_state.sql,
  * minus user_id — the caller owns identity). Semantics:
  *   - fields absent from the revision keep the current plan's values
+ *   - training_days_per_week WITHOUT a split re-forces the CURRENT split to
+ *     the new length (same pad/trim as validation — capacity change alone
+ *     reshapes the week)
  *   - week_anchor_date is KEPT — revisions don't reset the week clock (D1) —
  *     unless reset_anchor === true or there is no usable anchor (then today)
  *   - current_week / phase_index / phase_name are derived via plan_clock;
@@ -309,7 +351,10 @@ export function buildNextPlanRow(
       ? cur.program_length_weeks
       : null);
 
-  const split = revision.split ?? (Array.isArray(cur.split) ? (cur.split as string[]) : []);
+  const split = revision.split ??
+    (revision.training_days_per_week !== undefined
+      ? forceSplitLength(cur.split, revision.training_days_per_week)
+      : (Array.isArray(cur.split) ? (cur.split as string[]) : []));
 
   const phases = revision.phases !== undefined
     ? revision.phases
@@ -421,10 +466,35 @@ export async function applyPlanRevision(
       return { ok: false, reason: `plan insert failed: ${insErr.message}` };
     }
 
+    // Capacity change: keep the profile in sync so future revisions see the
+    // new value in ctx.trainingDays. Best-effort — the plan revision already
+    // landed, so a profile hiccup must not fail it.
+    if (validated.revision.training_days_per_week !== undefined) {
+      try {
+        const { error: profErr } = await supabase
+          .from("user_profiles")
+          .update({ training_days_per_week: validated.revision.training_days_per_week })
+          .eq("user_id", userId);
+        if (profErr) {
+          console.warn(
+            `[plan_write] user_profiles.training_days_per_week update failed (revision kept): ${profErr.message}`,
+          );
+        }
+      } catch (profEx) {
+        console.warn(
+          `[plan_write] user_profiles.training_days_per_week update threw (revision kept): ${
+            profEx instanceof Error ? profEx.message : String(profEx)
+          }`,
+        );
+      }
+    }
+
+    const splitOut = next.split as string[];
     return {
       ok: true,
       summary: {
-        split: next.split as string[],
+        split: splitOut,
+        days: splitOut.length,
         length_weeks: next.program_length_weeks as number | null,
         phase_name: next.phase_name as string | null,
         block_intent: next.block_intent as string | null,

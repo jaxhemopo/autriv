@@ -331,7 +331,7 @@ export default function StatsScreen({ navigation }) {
       quietSelect('exercise state', () =>
         supabase
           .from('agent_exercise_state')
-          .select('canonical_id, display_name, last_logged, prev_logged, best_logged, last_seen_date')
+          .select('canonical_id, display_name, last_logged, prev_logged, best_logged, sessions_count, last_seen_date')
           .order('last_seen_date', { ascending: false })
           .limit(12),
       ),
@@ -675,14 +675,28 @@ export default function StatsScreen({ navigation }) {
       {renderWeekStrip()}
 
       {showProgramBand ? (
-        <Text style={styles.programBandLine} numberOfLines={1}>
-          <Text style={{ color: GOLD }}>
-            {`Week ${program.current_week}/${program.program_length_weeks}`}
+        // Tappable: opens the plan's permanent home (PlanScreen).
+        <PressableScale
+          style={styles.programBandRow}
+          onPress={
+            typeof navigation?.navigate === 'function'
+              ? () => navigation.navigate('Plan')
+              : undefined
+          }
+          disabled={typeof navigation?.navigate !== 'function'}
+        >
+          <Text style={[styles.programBandLine, { flex: 1 }]} numberOfLines={1}>
+            <Text style={{ color: GOLD }}>
+              {`Week ${program.current_week}/${program.program_length_weeks}`}
+            </Text>
+            {program?.phase_name ? (
+              <Text style={{ color: colors.textSecondary }}>{` · ${program.phase_name}`}</Text>
+            ) : null}
           </Text>
-          {program?.phase_name ? (
-            <Text style={{ color: colors.textSecondary }}>{` · ${program.phase_name}`}</Text>
+          {typeof navigation?.navigate === 'function' ? (
+            <Ionicons name="chevron-forward" size={14} color={colors.textSecondary} />
           ) : null}
-        </Text>
+        </PressableScale>
       ) : null}
 
       {renderGoalBanner()}
@@ -713,6 +727,13 @@ export default function StatsScreen({ navigation }) {
     const last = formatLogged(ex?.last_logged);
     const best = formatLogged(ex?.best_logged);
     const bestDate = fmtShortDate(ex?.best_logged?.date);
+    // Tiny history affordance: "best 60kg × 5 · 12 sessions" when we have it.
+    const sessions =
+      typeof ex?.sessions_count === 'number' && ex.sessions_count > 0 ? ex.sessions_count : null;
+    const historyBits = [
+      best ? `best ${best}${bestDate ? ` · ${bestDate}` : ''}` : null,
+      sessions != null ? `${sessions} session${sessions === 1 ? '' : 's'}` : null,
+    ].filter(Boolean);
     return (
       <View
         key={ex?.canonical_id || `${ex?.display_name}-${i}`}
@@ -722,10 +743,9 @@ export default function StatsScreen({ navigation }) {
           <Text style={[styles.progName, { color: colors.text }]} numberOfLines={1}>
             {ex?.display_name || 'Exercise'}
           </Text>
-          {best ? (
+          {historyBits.length > 0 ? (
             <Text style={[styles.progBest, { color: colors.textSecondary }]} numberOfLines={1}>
-              best {best}
-              {bestDate ? ` · ${bestDate}` : ''}
+              {historyBits.join(' · ')}
             </Text>
           ) : null}
         </View>
@@ -1111,10 +1131,15 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
-  // Program band — TrainingScreen's quiet band line.
+  // Program band — TrainingScreen's quiet band line, now a tappable row.
+  programBandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    marginTop: space.lg,
+  },
   programBandLine: {
     ...type.label,
-    marginTop: space.lg,
   },
   // Goal banner — TrainingScreen's goal-card treatment (kicker + countdown stack).
   goalBanner: {

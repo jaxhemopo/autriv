@@ -698,27 +698,34 @@ const TrainingScreen = ({ navigation }) => {
           />
         }
       >
-        {/* PROGRAM BAND — quiet, not a card, no CTA. Sits above everything
-            (programState is null while loading, so it never tops the skeleton). */}
+        {/* PROGRAM BAND — quiet, not a card. Tappable: opens the plan's
+            permanent home (PlanScreen). Sits above everything (programState
+            is null while loading, so it never tops the skeleton). */}
         {showProgramBand && (
-          <View style={styles.programBand}>
-            <Text style={styles.programBandLine} numberOfLines={1}>
-              <Text style={{ color: GOLD }}>
-                {`Week ${programState.current_week}/${programState.program_length_weeks}`}
+          <PressableScale
+            style={styles.programBand}
+            onPress={() => navigation.navigate('Plan')}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={styles.programBandLine} numberOfLines={1}>
+                <Text style={{ color: GOLD }}>
+                  {`Week ${programState.current_week}/${programState.program_length_weeks}`}
+                </Text>
+                {programState.phase_name ? (
+                  <Text style={{ color: colors.textSecondary }}>{` · ${programState.phase_name}`}</Text>
+                ) : null}
               </Text>
-              {programState.phase_name ? (
-                <Text style={{ color: colors.textSecondary }}>{` · ${programState.phase_name}`}</Text>
+              {programState.block_intent ? (
+                <Text
+                  style={[styles.programBandIntent, { color: colors.textSecondary }]}
+                  numberOfLines={1}
+                >
+                  {programState.block_intent}
+                </Text>
               ) : null}
-            </Text>
-            {programState.block_intent ? (
-              <Text
-                style={[styles.programBandIntent, { color: colors.textSecondary }]}
-                numberOfLines={1}
-              >
-                {programState.block_intent}
-              </Text>
-            ) : null}
-          </View>
+            </View>
+            <Ionicons name="chevron-forward" size={14} color={colors.textSecondary} />
+          </PressableScale>
         )}
 
         {!agentLoaded ? (
@@ -814,6 +821,24 @@ const TrainingScreen = ({ navigation }) => {
                       .filter(Boolean);
                     const preview = names.slice(0, 4);
                     const est = estimateCardMinutes(agentToday.card);
+                    // The WHY behind today — phase · week X/Y · Nw to goal.
+                    // All caption/dim, one line; each bit only when derivable.
+                    const whyBits = [];
+                    if (typeof programState?.phase_name === 'string' && programState.phase_name) {
+                      whyBits.push(programState.phase_name);
+                    }
+                    if (
+                      programState?.current_week != null &&
+                      programState?.program_length_weeks != null
+                    ) {
+                      whyBits.push(
+                        `Week ${programState.current_week}/${programState.program_length_weeks}`,
+                      );
+                    }
+                    const goalWeeks = weeksLeft(nearestGoal?.deadline);
+                    if (goalWeeks != null && goalWeeks > 0) {
+                      whyBits.push(`${Math.max(1, Math.round(goalWeeks))}w to goal`);
+                    }
                     return (
                       <>
                         <Text style={[styles.heroMeta, { color: colors.textSecondary }]}>
@@ -824,6 +849,14 @@ const TrainingScreen = ({ navigation }) => {
                           <Text style={[styles.heroPreview, { color: colors.textSecondary }]} numberOfLines={2}>
                             {preview.join(' · ')}
                             {names.length > preview.length ? `  +${names.length - preview.length} more` : ''}
+                          </Text>
+                        )}
+                        {whyBits.length > 0 && (
+                          <Text
+                            style={[styles.heroWhyLine, { color: colors.textSecondary }]}
+                            numberOfLines={1}
+                          >
+                            {whyBits.join(' · ')}
                           </Text>
                         )}
                       </>
@@ -1071,6 +1104,11 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     marginTop: space.xs,
   },
+  heroWhyLine: {
+    ...type.caption,
+    marginTop: space.sm,
+    opacity: 0.9,
+  },
   heroSub: {
     ...type.label,
     fontWeight: '400',
@@ -1128,6 +1166,9 @@ const styles = StyleSheet.create({
   },
   // ---- Program band ----
   programBand: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
     marginBottom: space.lg,
   },
   programBandLine: {

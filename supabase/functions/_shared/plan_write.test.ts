@@ -1,7 +1,8 @@
 // Tests for _shared/plan_write.ts (pure surface: validate + merge).
 // Run: deno test --no-config supabase/functions/_shared/plan_write.test.ts
 // No network, no Supabase, no env — applyPlanRevision (the Supabase-coupled
-// wrapper) is exercised in integration, not here.
+// wrapper) is exercised against a recording fake client for write-shaping
+// only; real round-trips stay in integration.
 
 import {
   assert,
@@ -9,6 +10,7 @@ import {
   assertStrictEquals,
 } from "https://deno.land/std@0.168.0/testing/asserts.ts";
 import {
+  applyPlanRevision,
   buildNextPlanRow,
   DEFAULT_TRAINING_DAYS,
   forceSplitLength,
@@ -402,6 +404,169 @@ Deno.test("merge - full revision replaces every field", () => {
   assertStrictEquals(row.current_week, 1);
   assertStrictEquals(row.phase_name, "Engine");
   assertStrictEquals(row.coach_rationale, "Bronco is the priority now.");
+});
+
+// ── capacity change (training_days_per_week) ──────────────────────────────────
+// Live-fire regression: athlete said "I can only train 3 days now"; the guard
+// used to force the split back to the stale profile value with no update path.
+
+Deno.test("validate - capacity-only revision (reason + training_days_per_week) is substantive", () => {
+  const rev = mustOk({ reason: "athlete can only train 3 days now", training_days_per_week: 3 });
+  assertStrictEquals(rev.training_days_per_week, 3);
+  assertEquals(Object.keys(rev).sort(), ["reason", "training_days_per_week"]);
+});
+
+Deno.test("validate - training_days_per_week invalid values rejected with clear reason", () => {
+  assert(mustFail({ reason: "r", training_days_per_week: 0 }).includes("training_days_per_week"));
+  // 1 is below the user_profiles DB CHECK floor (2..7) — rejected like 0/8.
+  assert(mustFail({ reason: "r", training_days_per_week: 1 }).includes("training_days_per_week"));
+  assert(mustFail({ reason: "r", training_days_per_week: 8 }).includes("training_days_per_week"));
+  assert(mustFail({ reason: "r", training_days_per_week: "three" }).includes("training_days_per_week"));
+  assert(mustFail({ reason: "r", training_days_per_week: NaN }).includes("training_days_per_week"));
+  assert(mustFail({ reason: "r", training_days_per_week: Infinity }).includes("training_days_per_week"));
+  assert(mustFail({ reason: "r", training_days_per_week: 0.4 }).includes("training_days_per_week")); // rounds to 0
+  assert(mustFail({ reason: "r", training_days_per_week: 7.6 }).includes("training_days_per_week")); // rounds to 8
+});
+
+Deno.test("validate - training_days_per_week 3.7 rounds to 4; bounds 2 and 7 accepted", () => {
+  assertStrictEquals(mustOk({ reason: "r", training_days_per_week: 3.7 }).training_days_per_week, 4);
+  assertStrictEquals(mustOk({ reason: "r", training_days_per_week: 2 }).training_days_per_week, 2);
+  assertStrictEquals(mustOk({ reason: "r", training_days_per_week: 7 }).training_days_per_week, 7);
+});
+
+Deno.test("validate - explicit split forced to the NEW days, not stale ctx.trainingDays", () => {
+  // ctx.trainingDays = 4 (stale profile); new capacity 3 wins — trim.
+  const down = mustOk({
+    reason: "r",
+    training_days_per_week: 3,
+    split: ["push", "pull", "legs", "upper"],
+  });
+  assertEquals(down.split, ["push", "pull", "legs"]);
+  // 3 → 5: pad direction.
+  const up = mustOk(
+    { reason: "r", training_days_per_week: 5, split: ["push", "pull", "legs"] },
+    ctxWith({ trainingDays: 3 }),
+  );
+  assertEquals(up.split, ["push", "pull", "legs", "full-body", "full-body"]);
+});
+
+Deno.test("merge - capacity-only 4→3 trims the CURRENT split to the new length", () => {
+  const rev = mustOk({ reason: "can only train 3 days now", training_days_per_week: 3 });
+  const row = buildNextPlanRow(CURRENT, rev, CTX);
+  assertEquals(row.split, ["upper", "lower", "upper"]);
+});
+
+Deno.test("merge - capacity-only 3→5 pads the CURRENT split with 'full-body'", () => {
+  const cur = { ...CURRENT, split: ["push", "pull", "legs"] };
+  const rev = mustOk(
+    { reason: "more time now", training_days_per_week: 5 },
+    ctxWith({ trainingDays: 3 }),
+  );
+  const row = buildNextPlanRow(cur, rev, { trainingDays: 3, today: TODAY });
+  assertEquals(row.split, ["push", "pull", "legs", "full-body", "full-body"]);
+});
+
+Deno.test("merge - split + capacity together: explicit split at the NEW length wins", () => {
+  const rev = mustOk({
+    reason: "r",
+    training_days_per_week: 3,
+    split: ["full-body", "conditioning", "full-body", "upper"],
+  });
+  const row = buildNextPlanRow(CURRENT, rev, CTX);
+  assertEquals(row.split, ["full-body", "conditioning", "full-body"]);
+});
+
+Deno.test("merge - capacity change with no current plan pads from empty", () => {
+  const row = buildNextPlanRow(null, mustOk({ reason: "r", training_days_per_week: 2 }), CTX);
+  assertEquals(row.split, ["full-body", "full-body"]);
+});
+
+// ── applyPlanRevision write shaping (recording fake client, no network) ───────
+
+interface SupaCall {
+  table: string;
+  op: string;
+  payload?: unknown;
+  filters: Array<[string, unknown]>;
+}
+
+/** Minimal fake of the supabase-js chains applyPlanRevision uses. */
+function fakeSupabase(activeRow: Record<string, unknown> | null) {
+  const calls: SupaCall[] = [];
+  const client = {
+    from(table: string) {
+      const call: SupaCall = { table, op: "", filters: [] };
+      calls.push(call);
+      // deno-lint-ignore no-explicit-any
+      const chain: any = {
+        select(_cols: string) {
+          call.op = "select";
+          return chain;
+        },
+        update(payload: unknown) {
+          call.op = "update";
+          call.payload = payload;
+          return chain;
+        },
+        insert(payload: unknown) {
+          call.op = "insert";
+          call.payload = payload;
+          return Promise.resolve({ error: null });
+        },
+        eq(k: string, v: unknown) {
+          call.filters.push([k, v]);
+          return chain;
+        },
+        maybeSingle() {
+          return Promise.resolve({ data: activeRow, error: null });
+        },
+        // Awaiting the update chain resolves like supabase-js does.
+        // deno-lint-ignore no-explicit-any
+        then(onFulfilled: any, onRejected: any) {
+          return Promise.resolve({ error: null }).then(onFulfilled, onRejected);
+        },
+      };
+      return chain;
+    },
+  };
+  return { client, calls };
+}
+
+Deno.test("apply - capacity change writes the plan AND user_profiles; summary includes days", async () => {
+  const { client, calls } = fakeSupabase({ ...CURRENT });
+  const userId = CURRENT.user_id as string;
+  const res = await applyPlanRevision(
+    client,
+    userId,
+    { reason: "athlete can only train 3 days now", training_days_per_week: 3 },
+    { trainingDays: 4, today: TODAY }, // profile still says 4 — the stale value
+  );
+  if (!res.ok) throw new Error(`expected ok, got: ${res.reason}`);
+  assertEquals(res.summary.split, ["upper", "lower", "upper"]);
+  assertStrictEquals(res.summary.days, 3);
+
+  const ins = calls.find((c) => c.table === "agent_program_state" && c.op === "insert");
+  assert(ins, "expected an agent_program_state insert");
+  assertEquals((ins!.payload as Record<string, unknown>).split, ["upper", "lower", "upper"]);
+
+  const prof = calls.find((c) => c.table === "user_profiles");
+  assert(prof, "expected a user_profiles write");
+  assertStrictEquals(prof!.op, "update");
+  assertEquals(prof!.payload, { training_days_per_week: 3 });
+  assertEquals(prof!.filters, [["user_id", userId]]);
+});
+
+Deno.test("apply - non-capacity revision never touches user_profiles; summary still has days", async () => {
+  const { client, calls } = fakeSupabase({ ...CURRENT });
+  const res = await applyPlanRevision(
+    client,
+    CURRENT.user_id as string,
+    { reason: "deload", block_intent: "Deload week" },
+    { trainingDays: 4, today: TODAY },
+  );
+  if (!res.ok) throw new Error(`expected ok, got: ${res.reason}`);
+  assertStrictEquals(res.summary.days, 4); // current 4-slot split kept
+  assertStrictEquals(calls.some((c) => c.table === "user_profiles"), false);
 });
 
 // ── local guard copies stay pinned to the onboarding-plan spec ────────────────

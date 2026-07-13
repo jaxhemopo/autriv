@@ -24,6 +24,7 @@ import MealHistoryScreen from './screens/MealHistoryScreen';
 import OnboardingScreen from './screens/OnboardingScreen';
 import PlanBuildingScreen from './screens/PlanBuildingScreen';
 import PlanRevealScreen from './screens/PlanRevealScreen';
+import PlanScreen from './screens/PlanScreen';
 import NutritionGoalsScreen from './screens/NutritionGoalsScreen';
 import UnifiedBarcodeScannerScreen from './screens/UnifiedBarcodeScannerScreen';
 import BarcodeInputScreen from './screens/BarcodeInputScreen';
@@ -418,6 +419,11 @@ function AppContent() {
               <RootStack.Screen
                 name="Memories"
                 component={MemoriesScreen}
+                options={{ headerShown: false }}
+              />
+              <RootStack.Screen
+                name="Plan"
+                component={PlanScreen}
                 options={{ headerShown: false }}
               />
               <RootStack.Screen
