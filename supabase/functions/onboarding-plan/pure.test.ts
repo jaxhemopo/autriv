@@ -37,6 +37,7 @@ import {
   PLAN_TEXT_MAX,
   RATIONALE_MAX,
   resolveDryRun,
+  splitSlotModalities,
   stripViolatingExercises,
   validatePlanBody,
   validateTodayCard,
@@ -567,6 +568,84 @@ Deno.test("modalityDirective - dominant modality owns ceil(days/2) slots", () =>
   assert(s.includes("STRENGTH-DOMINANT"));
   assert(s.includes("At least 2 of the 4"));
   assert(modalityDirective("balanced", 3).includes("BALANCED"));
+});
+
+Deno.test("modalityDirective - dominant variants steer toward compound slots on scarce weeks", () => {
+  const c = modalityDirective("conditioning", 3);
+  assert(c.includes('"lower + conditioning"'));
+  assert(c.includes("max two per slot"));
+  const s = modalityDirective("strength", 2);
+  assert(s.includes('"upper + conditioning"'));
+  assert(s.includes("max two per slot"));
+});
+
+// ── splitSlotModalities (compound split days) ─────────────────────────────────
+
+Deno.test("splitSlotModalities - 'upper + conditioning' → two modalities", () => {
+  assertEquals(splitSlotModalities("upper + conditioning"), ["upper", "conditioning"]);
+});
+
+Deno.test("splitSlotModalities - slash and ampersand separators", () => {
+  assertEquals(splitSlotModalities("lower/cond"), ["lower", "cond"]);
+  assertEquals(splitSlotModalities("push & engine"), ["push", "engine"]);
+});
+
+Deno.test("splitSlotModalities - standalone ' and ' separator, lowercased", () => {
+  assertEquals(splitSlotModalities("Upper and Engine"), ["upper", "engine"]);
+  assertEquals(splitSlotModalities("Upper AND Engine"), ["upper", "engine"]);
+});
+
+Deno.test("splitSlotModalities - 'and' inside a word is NOT a separator", () => {
+  assertEquals(splitSlotModalities("band work"), ["band work"]);
+});
+
+Deno.test("splitSlotModalities - single modality passes through (hyphen untouched)", () => {
+  assertEquals(splitSlotModalities("mobility"), ["mobility"]);
+  assertEquals(splitSlotModalities("full-body"), ["full-body"]);
+});
+
+Deno.test("splitSlotModalities - object slots read the slotLabel keys", () => {
+  assertEquals(splitSlotModalities({ focus: "Upper + Conditioning" }), ["upper", "conditioning"]);
+  assertEquals(splitSlotModalities({ name: "push" }), ["push"]);
+});
+
+Deno.test("splitSlotModalities - garbage → empty array", () => {
+  assertEquals(splitSlotModalities(null), []);
+  assertEquals(splitSlotModalities(undefined), []);
+  assertEquals(splitSlotModalities(42), []);
+  assertEquals(splitSlotModalities([]), []);
+  assertEquals(splitSlotModalities({}), []);
+  assertEquals(splitSlotModalities("   "), []);
+  assertEquals(splitSlotModalities("+ + +"), []);
+});
+
+Deno.test("splitSlotModalities - 3-way capped at 2", () => {
+  assertEquals(splitSlotModalities("upper + lower + conditioning"), ["upper", "lower"]);
+});
+
+Deno.test("splitSlotModalities - dedupes repeated modalities", () => {
+  assertEquals(splitSlotModalities("upper + upper"), ["upper"]);
+  assertEquals(splitSlotModalities("Upper + upper + conditioning"), ["upper", "conditioning"]);
+});
+
+Deno.test("buildPlanPrompt - compound split rule + first-modality-only today_card", () => {
+  const { system } = buildPlanPrompt({
+    todayIso: TODAY,
+    goal: { archetype: "open", goal_text: "get fit", metric: null, target_value: null, deadline: null },
+    level: null,
+    equipment: null,
+    days: 3,
+    sessionMinutes: null,
+    injuries: [],
+    safetyHints: [],
+    memories: [],
+    weaknessNote: null,
+  });
+  assert(system.includes('A split slot MAY pair two modalities as "X + Y"'));
+  assert(system.includes("never pair more than two"));
+  assert(system.includes("recovery/mobility days stay single"));
+  assert(system.includes("the today_card covers ONLY the FIRST modality (X)"));
+  assert(system.includes("daily continuity"));
 });
 
 Deno.test("buildPlanPrompt - carries the modality directive (default balanced)", () => {

@@ -8,11 +8,15 @@
 // Also the host for daily plan continuity (D3, docs/plan-alive-system.md §1):
 //   - "retire":     server-side stale-card retire (planned + card_date < today
 //                   → skipped; belt+braces mirror of services/AgentCardHygiene.js)
-//   - "today_card": if today is a training day per the DERIVED split position
-//                   and no non-skipped card of today's type exists, generate it
-//                   with ONE gemini-2.5-flash call through saveCardWithSafety.
-//                   Rest days and existing cards no-op. Lazy, not cron: fires
-//                   only for active users (TrainingScreen invokes on load).
+//   - "today_card": if today is a training day per the DERIVED split position,
+//                   generate a card for each of today's modalities that lacks a
+//                   non-skipped card of that type — one gemini-2.5-flash call
+//                   per missing modality through saveCardWithSafety. A COMPOUND
+//                   slot ("upper + conditioning") names up to two modalities;
+//                   each gets its own SEPARATE card (never blended), so a
+//                   compound day costs up to 2 flash calls. Rest days and
+//                   existing cards no-op. Lazy, not cron: fires only for
+//                   active users (TrainingScreen invokes on load).
 //
 // This is the non-reserved host for episode writing — coach-chat wiring later
 // adds ONE fire-and-forget invoke. T-FINAL wires it in.
@@ -55,6 +59,7 @@ import {
   getUrlDryRun,
   resolveDate,
   resolveDryRun,
+  splitSlotModalities,
   validateInvokeBody,
 } from "./pure.ts";
 
@@ -291,20 +296,13 @@ const DAILY_CARD_LOG_TYPES = ["weight_reps", "distance_time", "time", "reps", "n
 const DAILY_CARD_MAX_EXERCISES = 10; // parser ceiling; the prompt asks for 4–7
 const DAILY_CARD_EXERCISE_STATE_N = 8;
 
-// Split slots may be strings ("Push", "rest") or objects ({ focus: 'Push', ... }).
-// Mirrors TrainingScreen's slotLabel so client and server read the same skeleton.
-function slotLabel(slot: unknown): string | null {
-  if (slot == null) return null;
-  if (typeof slot === "string") return slot;
-  if (typeof slot === "object" && !Array.isArray(slot)) {
-    const s = slot as Record<string, unknown>;
-    for (const k of ["focus", "name", "title", "label", "type"]) {
-      if (typeof s[k] === "string" && (s[k] as string).trim()) return s[k] as string;
-    }
-    return null;
-  }
-  return String(slot);
-}
+// Split slots may be strings ("Push", "rest", or a COMPOUND "upper + conditioning")
+// or objects ({ focus: 'Push', ... }). splitSlotModalities (./pure.ts, copied from
+// onboarding-plan/pure.ts) handles both shapes and returns ≤ 2 modalities.
+
+// Rest-like modality? A compound slot is a rest day only when ALL its
+// modalities are rest-like; a lone rest-like half is simply not generated.
+const REST_LIKE_RE = /rest|recovery|off/i;
 
 // Slot focus → agent_workout_cards.workout_type (honest type; the model's own
 // `type` field is ignored — the mapping is deterministic server truth).
@@ -402,6 +400,14 @@ function parseDailyCard(
 
 // deno-lint-ignore no-explicit-any
 async function ensureTodayCard(supabase: any, userId: string, date: string, dryRun: boolean) {
+  // Uniform noop shape: { written, generated: [types], skipped: [types], reason }.
+  const none = (reason: string, skipped: string[] = []) => ({
+    written: false,
+    generated: [] as string[],
+    skipped,
+    reason,
+  });
+
   // 1. Active plan. No plan → nothing to continue.
   const { data: prog, error: progErr } = await supabase
     .from("agent_program_state")
@@ -409,36 +415,57 @@ async function ensureTodayCard(supabase: any, userId: string, date: string, dryR
     .eq("user_id", userId)
     .eq("status", "active")
     .maybeSingle();
-  if (progErr) return { written: false, reason: progErr.message };
-  if (!prog || prog.plan_exists !== true) return { written: false, reason: "no_plan" };
+  if (progErr) return none(progErr.message);
+  if (!prog || prog.plan_exists !== true) return none("no_plan");
 
   const split = Array.isArray(prog.split) ? (prog.split as unknown[]) : [];
   const anchor = typeof prog.week_anchor_date === "string" ? prog.week_anchor_date : null;
-  if (split.length === 0 || !anchor) return { written: false, reason: "no_plan" };
+  if (split.length === 0 || !anchor) return none("no_plan");
 
   // 2. Today's slot: split[(date − week_anchor_date) mod split.length]
   //    (positive-mod copy of coach.ts's today_focus derivation).
+  //    A COMPOUND slot ("upper + conditioning") names up to TWO modalities —
+  //    each is its own SEPARATE session today, never blended into one card.
+  //    The rest-day check applies to the WHOLE slot only when ALL modalities
+  //    are rest-like; a lone rest-like half just doesn't get a card.
   const daysSince = Math.floor((Date.parse(date) - Date.parse(anchor)) / 86400000);
-  if (Number.isNaN(daysSince)) return { written: false, reason: "no_plan" };
+  if (Number.isNaN(daysSince)) return none("no_plan");
   const slot = split[((daysSince % split.length) + split.length) % split.length] ?? null;
-  const label = slotLabel(slot);
-  if (!label || /rest|recovery|off/i.test(label)) return { written: false, reason: "rest_day" };
-  const workoutType = slotWorkoutType(label);
+  const modalities = splitSlotModalities(slot);
+  if (modalities.length === 0) return none("rest_day");
+  const trainable = modalities.filter((m) => !REST_LIKE_RE.test(m));
+  if (trainable.length === 0) return none("rest_day");
 
-  // 3. Idempotence: one non-skipped card per day per type.
-  const { data: existing, error: exErr } = await supabase
-    .from("agent_workout_cards")
-    .select("id")
-    .eq("user_id", userId)
-    .eq("card_date", date)
-    .eq("workout_type", workoutType)
-    .neq("status", "skipped")
-    .limit(1);
-  if (exErr) return { written: false, reason: exErr.message };
-  if ((existing?.length ?? 0) > 0) return { written: false, reason: "exists" };
+  // 3. Idempotence: one non-skipped card per day per TYPE. Two modalities
+  //    mapping to the same workout_type (e.g. "upper + lower" → strength)
+  //    collapse to one card.
+  const skipped: string[] = [];
+  const todo: { modality: string; workoutType: string }[] = [];
+  const seenTypes = new Set<string>();
+  for (const modality of trainable) {
+    const workoutType = slotWorkoutType(modality);
+    if (seenTypes.has(workoutType)) continue;
+    seenTypes.add(workoutType);
+    const { data: existing, error: exErr } = await supabase
+      .from("agent_workout_cards")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("card_date", date)
+      .eq("workout_type", workoutType)
+      .neq("status", "skipped")
+      .limit(1);
+    if (exErr) return none(exErr.message, skipped);
+    if ((existing?.length ?? 0) > 0) {
+      skipped.push(workoutType);
+      continue;
+    }
+    todo.push({ modality, workoutType });
+  }
+  if (todo.length === 0) return none("exists", skipped);
 
   // 4. Context: derived clock (never the stored snapshot), athlete profile,
   //    injuries + safety hints, recent exercise state. Each read tolerant.
+  //    Loaded ONCE and shared by every modality's model call.
   const lengthWeeks = typeof prog.program_length_weeks === "number"
     ? prog.program_length_weeks
     : null;
@@ -504,13 +531,33 @@ async function ensureTodayCard(supabase: any, userId: string, date: string, dryR
     console.warn("[memory-maintenance] exercise_state read threw:", err instanceof Error ? err.message : String(err));
   }
 
-  // 5. ONE flash call.
-  const system =
-    `You are a strength & conditioning coach writing TODAY's session card for one athlete, inside their existing macro plan. Use ONLY the athlete facts given; invent nothing about the athlete.
+  // 5. One flash call PER missing modality — on a compound day this is up to
+  //    TWO gemini-2.5-flash calls (deliberate cost: the split named two
+  //    sessions, and each stays a separate, honest card — never blended).
+  const injuriesBlock = injuries.length
+    ? injuries.map((i) => `- [${i.severity}] ${i.body_part}: ${i.description}`).join("\n")
+    : "(none)";
+  const hintsBlock = hints.length
+    ? hints.map((h) => `- ${h.body_part}: banned keywords → ${h.banned_keywords.join(", ")}`).join("\n")
+    : "(none)";
+  const stateBlock = recentState.length
+    ? recentState.map((s) =>
+      `- ${s.name}: last ${s.last == null ? "(not logged)" : JSON.stringify(s.last)}${s.seen ? ` (${s.seen})` : ""}`
+    ).join("\n")
+    : "(none yet)";
+
+  const compound = trainable.length > 1;
+  const fullSlot = trainable.join(" + ");
+  const generated: string[] = [];
+  const failures: string[] = [];
+
+  for (const { modality, workoutType } of todo) {
+    const system =
+      `You are a strength & conditioning coach writing TODAY's session card for one athlete, inside their existing macro plan. Use ONLY the athlete facts given; invent nothing about the athlete.
 
 OUTPUT — respond with ONLY a JSON object (no prose, no markdown fence) with these exact keys:
 
-  type: string — MUST be exactly "${workoutType}". Today's split slot is "${label}"; the type is honest, never relabelled.
+  type: string — MUST be exactly "${workoutType}". Today's split slot is "${modality}"; the type is honest, never relabelled.
 
   title: string — a short session title.
 
@@ -526,62 +573,76 @@ OUTPUT — respond with ONLY a JSON object (no prose, no markdown fence) with th
 
 HARD RULES:
 - Output is JSON only. No prose outside the JSON.
-- The session must genuinely be a ${workoutType} session focused on "${label}".
+- The session must genuinely be a ${workoutType} session focused on "${modality}".${
+        compound
+          ? `\n- Today is a COMPOUND day ("${fullSlot}"): this card covers ONLY the "${modality}" session. The other session is a SEPARATE card — do not blend the two.`
+          : ""
+      }
 - NEVER program any exercise containing a banned keyword listed below — they come from active severe injuries. Absolute.
 - Respect equipment access: never program gear the athlete doesn't have.
 - Match the athlete's level; when recent numbers are shown, progress gently from them — never test maxes.`;
 
-  const injuriesBlock = injuries.length
-    ? injuries.map((i) => `- [${i.severity}] ${i.body_part}: ${i.description}`).join("\n")
-    : "(none)";
-  const hintsBlock = hints.length
-    ? hints.map((h) => `- ${h.body_part}: banned keywords → ${h.banned_keywords.join(", ")}`).join("\n")
-    : "(none)";
-  const stateBlock = recentState.length
-    ? recentState.map((s) =>
-      `- ${s.name}: last ${s.last == null ? "(not logged)" : JSON.stringify(s.last)}${s.seen ? ` (${s.seen})` : ""}`
-    ).join("\n")
-    : "(none yet)";
+    const user =
+      `Today's date: ${date}\n\n` +
+      `PLAN POSITION\n` +
+      `- week: ${week ?? "?"} of ${lengthWeeks ?? "?"}\n` +
+      `- phase: ${phaseName ?? "(unnamed)"}\n` +
+      `- block intent: ${blockIntent ?? "(none)"}\n` +
+      `- today's split slot: ${modality}${compound ? ` (compound day: "${fullSlot}")` : ""}\n\n` +
+      `ATHLETE\n` +
+      `- level: ${level ?? "unknown"}\n` +
+      `- equipment: ${equipment ?? "unknown"}\n` +
+      `- training days per week: ${daysPerWeek}\n\n` +
+      `ACTIVE INJURIES\n${injuriesBlock}\n\n` +
+      `BANNED EXERCISE KEYWORDS (severe injuries — absolute)\n${hintsBlock}\n\n` +
+      `RECENT EXERCISE STATE (most recent first)\n${stateBlock}\n\n` +
+      `Respond with ONLY the JSON object described above.`;
 
-  const user =
-    `Today's date: ${date}\n\n` +
-    `PLAN POSITION\n` +
-    `- week: ${week ?? "?"} of ${lengthWeeks ?? "?"}\n` +
-    `- phase: ${phaseName ?? "(unnamed)"}\n` +
-    `- block intent: ${blockIntent ?? "(none)"}\n` +
-    `- today's split slot: ${label}\n\n` +
-    `ATHLETE\n` +
-    `- level: ${level ?? "unknown"}\n` +
-    `- equipment: ${equipment ?? "unknown"}\n` +
-    `- training days per week: ${daysPerWeek}\n\n` +
-    `ACTIVE INJURIES\n${injuriesBlock}\n\n` +
-    `BANNED EXERCISE KEYWORDS (severe injuries — absolute)\n${hintsBlock}\n\n` +
-    `RECENT EXERCISE STATE (most recent first)\n${stateBlock}\n\n` +
-    `Respond with ONLY the JSON object described above.`;
+    const raw = await callDailyCardModel(system, user);
+    if (raw === null) {
+      failures.push(`${workoutType}:model_call_failed`);
+      continue;
+    }
+    const card = parseDailyCard(raw);
+    if (card === null) {
+      failures.push(`${workoutType}:model_invalid`);
+      continue;
+    }
 
-  const raw = await callDailyCardModel(system, user);
-  if (raw === null) return { written: false, reason: "model_call_failed" };
-  const card = parseDailyCard(raw);
-  if (card === null) return { written: false, reason: "model_invalid" };
+    // 6. Persist through the ONE write path (resolver + deterministic backstop).
+    //    dry_run runs the full pipeline including the deterministic safety
+    //    check, but never writes.
+    if (dryRun) {
+      const violations = checkViolations(card.exercises, severeRows);
+      if (violations.length > 0) failures.push(`${workoutType}:safety_rejected`);
+      else generated.push(workoutType);
+      continue;
+    }
 
-  // 6. Persist through the ONE write path (resolver + deterministic backstop).
-  //    dry_run runs the full pipeline including the deterministic safety check,
-  //    but never writes.
-  if (dryRun) {
-    const violations = checkViolations(card.exercises, severeRows);
-    if (violations.length > 0) return { written: false, reason: "safety_rejected" };
-    return { written: false, reason: "dry_run", type: workoutType, exercises: card.exercises.length };
+    const res = await saveCardWithSafety(supabase, userId, {
+      when: date,
+      type: workoutType,
+      title: card.title,
+      coach_note: card.coach_note,
+      exercises: card.exercises,
+    });
+    if (res.status !== "ok") {
+      failures.push(`${workoutType}:safety_rejected`);
+      continue;
+    }
+    generated.push(workoutType);
   }
 
-  const res = await saveCardWithSafety(supabase, userId, {
-    when: date,
-    type: workoutType,
-    title: card.title,
-    coach_note: card.coach_note,
-    exercises: card.exercises,
-  });
-  if (res.status !== "ok") return { written: false, reason: "safety_rejected" };
-  return { written: true, card_id: res.card_id, type: workoutType };
+  return {
+    written: !dryRun && generated.length > 0,
+    generated,
+    skipped,
+    ...(dryRun
+      ? { reason: "dry_run" }
+      : failures.length > 0
+      ? { reason: failures.join("; ") }
+      : {}),
+  };
 }
 
 // ── Safe wrapper ─────────────────────────────────────────────────────────────

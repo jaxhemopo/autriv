@@ -18,6 +18,7 @@ import {
   isValidUUID,
   resolveDate,
   resolveDryRun,
+  splitSlotModalities,
   validateInvokeBody,
 } from "./pure.ts";
 
@@ -196,6 +197,57 @@ Deno.test("validateInvokeBody - optional date is not validated (only user_id req
     validateInvokeBody({ user_id: "a1b2c3d4-e5f6-4000-a000-000000000001", date: "not-a-date" }),
     null,
   );
+});
+
+// ── splitSlotModalities (compound split days) ─────────────────────────────────
+// Mirrors the suite in onboarding-plan/pure.test.ts — the function is a copy
+// (cross-function imports are not used in this repo). Keep both in sync.
+
+Deno.test("splitSlotModalities - 'upper + conditioning' → two modalities", () => {
+  assertEquals(splitSlotModalities("upper + conditioning"), ["upper", "conditioning"]);
+});
+
+Deno.test("splitSlotModalities - slash and ampersand separators", () => {
+  assertEquals(splitSlotModalities("lower/cond"), ["lower", "cond"]);
+  assertEquals(splitSlotModalities("push & engine"), ["push", "engine"]);
+});
+
+Deno.test("splitSlotModalities - standalone ' and ' separator, lowercased", () => {
+  assertEquals(splitSlotModalities("Upper and Engine"), ["upper", "engine"]);
+  assertEquals(splitSlotModalities("Upper AND Engine"), ["upper", "engine"]);
+});
+
+Deno.test("splitSlotModalities - 'and' inside a word is NOT a separator", () => {
+  assertEquals(splitSlotModalities("band work"), ["band work"]);
+});
+
+Deno.test("splitSlotModalities - single modality passes through (hyphen untouched)", () => {
+  assertEquals(splitSlotModalities("mobility"), ["mobility"]);
+  assertEquals(splitSlotModalities("full-body"), ["full-body"]);
+});
+
+Deno.test("splitSlotModalities - object slots read the slotLabel keys", () => {
+  assertEquals(splitSlotModalities({ focus: "Upper + Conditioning" }), ["upper", "conditioning"]);
+  assertEquals(splitSlotModalities({ name: "push" }), ["push"]);
+});
+
+Deno.test("splitSlotModalities - garbage → empty array", () => {
+  assertEquals(splitSlotModalities(null), []);
+  assertEquals(splitSlotModalities(undefined), []);
+  assertEquals(splitSlotModalities(42), []);
+  assertEquals(splitSlotModalities([]), []);
+  assertEquals(splitSlotModalities({}), []);
+  assertEquals(splitSlotModalities("   "), []);
+  assertEquals(splitSlotModalities("+ + +"), []);
+});
+
+Deno.test("splitSlotModalities - 3-way capped at 2", () => {
+  assertEquals(splitSlotModalities("upper + lower + conditioning"), ["upper", "lower"]);
+});
+
+Deno.test("splitSlotModalities - dedupes repeated modalities", () => {
+  assertEquals(splitSlotModalities("upper + upper"), ["upper"]);
+  assertEquals(splitSlotModalities("Upper + upper + conditioning"), ["upper", "conditioning"]);
 });
 
 // ── Smoke test: all functions are exported ────────────────────────────────────

@@ -552,18 +552,66 @@ export function goalModality(goalText: unknown, metric: unknown): GoalModality {
 
 /**
  * The MODALITY MIX directive injected into the plan prompt's split rules.
- * Dominant modality must own at least ceil(days/2) split slots.
+ * Dominant modality must own at least ceil(days/2) split slots. On scarce
+ * weeks (2–3 days) the dominant variants steer toward COMPOUND slots
+ * ("X + Y") instead of crowding the other modality out of the week.
  */
 export function modalityDirective(modality: GoalModality, days: number): string {
   const d = normalizeDays(days);
   const dominant = Math.ceil(d / 2);
   if (modality === "conditioning") {
-    return `MODALITY MIX — CONDITIONING-DOMINANT: this goal is a running/conditioning test. At least ${dominant} of the ${d} split slots must be running/conditioning sessions forming a week-on-week progression toward the test distance/time; lifting supports the engine, it never dominates the week.`;
+    return `MODALITY MIX — CONDITIONING-DOMINANT: this goal is a running/conditioning test. At least ${dominant} of the ${d} split slots must be running/conditioning sessions forming a week-on-week progression toward the test distance/time; lifting supports the engine, it never dominates the week. When ${d} days/week can't fit both, pair modalities in a slot (e.g. "lower + conditioning") rather than crowding strength out of the week entirely — max two per slot.`;
   }
   if (modality === "strength") {
-    return `MODALITY MIX — STRENGTH-DOMINANT: this goal is a strength test. At least ${dominant} of the ${d} split slots must be strength sessions building the target lift(s); conditioning supports recovery and work capacity, it never dominates the week.`;
+    return `MODALITY MIX — STRENGTH-DOMINANT: this goal is a strength test. At least ${dominant} of the ${d} split slots must be strength sessions building the target lift(s); conditioning supports recovery and work capacity, it never dominates the week. When ${d} days/week can't fit both, pair modalities in a slot (e.g. "upper + conditioning") rather than crowding conditioning out of the week entirely — max two per slot.`;
   }
   return `MODALITY MIX — BALANCED: no single test dominates this goal. Distribute the split sensibly across strength and conditioning; neither modality should crowd out the other.`;
+}
+
+// ── Compound split slots (max 2 modalities per slot, " + "-joined) ────────────
+
+export const MAX_SLOT_MODALITIES = 2;
+
+/**
+ * Split a split-slot into its modalities. A COMPOUND slot names at most TWO
+ * modalities joined by "+", "&", "/" or a standalone " and " ("upper +
+ * conditioning", "lower/cond", "Upper and Engine") — athletes doubling up on
+ * scarce training days. Each modality that day is its own SEPARATE session
+ * (never blended into one card).
+ *
+ * Tolerates object slots ({ focus }, { name }, … — TrainingScreen's slotLabel
+ * keys) and garbage (non-string/non-object, blank → empty array). Output is
+ * trimmed, lowercased, deduped, capped at MAX_SLOT_MODALITIES.
+ *
+ * NOTE: copied into memory-maintenance/pure.ts (cross-function imports are not
+ * used in this repo — sharing goes via _shared/). Keep the two in sync.
+ */
+export function splitSlotModalities(slot: unknown): string[] {
+  let label: string | null = null;
+  if (typeof slot === "string") {
+    label = slot;
+  } else if (slot && typeof slot === "object" && !Array.isArray(slot)) {
+    const s = slot as Record<string, unknown>;
+    for (const k of ["focus", "name", "title", "label", "type"]) {
+      if (typeof s[k] === "string" && (s[k] as string).trim()) {
+        label = s[k] as string;
+        break;
+      }
+    }
+  }
+  if (label === null) return [];
+  const parts = label
+    .replace(/\s+and\s+/gi, "+") // standalone " and " only; never inside a word
+    .split(/\s*[+&/]\s*/)
+    .map((p) => p.trim().toLowerCase())
+    .filter((p) => p.length > 0);
+  const out: string[] = [];
+  for (const p of parts) {
+    if (out.includes(p)) continue; // dedupe ("upper + upper" → one)
+    out.push(p);
+    if (out.length >= MAX_SLOT_MODALITIES) break;
+  }
+  return out;
 }
 
 // ── Plan generation: prompt + parser ──────────────────────────────────────────
@@ -598,6 +646,7 @@ OUTPUT — respond with ONLY a JSON object (no prose, no markdown fence) with th
   split: array of strings, EXACTLY ${input.days} entries
       The weekly focus skeleton, one entry per training day, in order. Vocabulary: "upper", "lower", "full-body", "push", "pull", "legs", "conditioning", "mobility", "recovery". ${input.weaknessNote ? "Include one mobility/prehab slot for the flagged weakness." : ""}
       ${modality}
+      A split slot MAY pair two modalities as "X + Y" (e.g. "upper + conditioning") when training days are scarce relative to the goal's demands — each becomes a separate session that day; never pair more than two; recovery/mobility days stay single.
       Never stack the same heavy lower-body focus on consecutive slots.
 
   coach_rationale: string, ≤ ${RATIONALE_MAX} characters
@@ -606,6 +655,7 @@ OUTPUT — respond with ONLY a JSON object (no prose, no markdown fence) with th
   today_card: { type: string, title: string, coach_note: string, exercises: array of { name: string, prescription: string, log_type: string } }
       The athlete's FIRST session, consistent with split[0], their level and their equipment. 4–7 exercises. NEVER program any exercise containing a banned keyword listed below.
       type must HONESTLY describe the session and match split[0]: a running/conditioning slot → "conditioning", a mobility slot → "mobility", a rehab slot → "rehab-prehab", otherwise "strength". Never relabel a conditioning session as strength.
+      If split[0] is a compound slot ("X + Y"), the today_card covers ONLY the FIRST modality (X) — the second session arrives separately via daily continuity; type matches that first modality. Never blend the two into one card.
       log_type tags how EACH exercise is logged: "weight_reps" (loaded lifts) | "distance_time" (running/rowing/cycling/loaded carries) | "time" (holds, Z2 blocks, AMRAP efforts) | "reps" (bodyweight rep work) | "none" (mobility/stretch/activation). NEVER weight_reps on an aerobic or mobility movement.
       Each prescription uses this exact multiline format:
         Setup: <equipment / position>

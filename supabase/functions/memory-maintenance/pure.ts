@@ -86,3 +86,51 @@ export function getUrlDryRun(reqUrl: string): string | null {
     return null;
   }
 }
+
+// ── Compound split slots (max 2 modalities per slot, " + "-joined) ────────────
+//
+// COPIED from onboarding-plan/pure.ts (splitSlotModalities + MAX_SLOT_MODALITIES).
+// Cross-function imports are not used in this repo — sharing goes via _shared/ —
+// so the daily-continuity host carries its own copy. Keep the two in sync;
+// tests are mirrored in ./pure.test.ts.
+
+export const MAX_SLOT_MODALITIES = 2;
+
+/**
+ * Split a split-slot into its modalities. A COMPOUND slot names at most TWO
+ * modalities joined by "+", "&", "/" or a standalone " and " ("upper +
+ * conditioning", "lower/cond", "Upper and Engine") — athletes doubling up on
+ * scarce training days. Each modality that day is its own SEPARATE session
+ * (never blended into one card).
+ *
+ * Tolerates object slots ({ focus }, { name }, … — TrainingScreen's slotLabel
+ * keys) and garbage (non-string/non-object, blank → empty array). Output is
+ * trimmed, lowercased, deduped, capped at MAX_SLOT_MODALITIES.
+ */
+export function splitSlotModalities(slot: unknown): string[] {
+  let label: string | null = null;
+  if (typeof slot === "string") {
+    label = slot;
+  } else if (slot && typeof slot === "object" && !Array.isArray(slot)) {
+    const s = slot as Record<string, unknown>;
+    for (const k of ["focus", "name", "title", "label", "type"]) {
+      if (typeof s[k] === "string" && (s[k] as string).trim()) {
+        label = s[k] as string;
+        break;
+      }
+    }
+  }
+  if (label === null) return [];
+  const parts = label
+    .replace(/\s+and\s+/gi, "+") // standalone " and " only; never inside a word
+    .split(/\s*[+&/]\s*/)
+    .map((p) => p.trim().toLowerCase())
+    .filter((p) => p.length > 0);
+  const out: string[] = [];
+  for (const p of parts) {
+    if (out.includes(p)) continue; // dedupe ("upper + upper" → one)
+    out.push(p);
+    if (out.length >= MAX_SLOT_MODALITIES) break;
+  }
+  return out;
+}

@@ -131,9 +131,9 @@ const MAX_PROMPT_TOKENS = 19_500;
 // ATHLETE CONTEXT field list, plus Jax's post-cycle-51 rule refinements.
 // Previous baselines: 62,980 / 15,745 / 12,634 (2026-07-03 first);
 // 59,729 / 14,933 / 12,005 (B-020, cycle 37).
-const BASELINE_COMBINED_CHARS  = 72_617;   // capacity arg on update_plan + set_goal dedupe line
-const BASELINE_COMBINED_TOKENS = 18_155;   // chars/4 at 2026-07-13 (headroom 1,345 @ 19,500)
-const BASELINE_WORD_TOKENS     = 14_490;   // words*1.3
+const BASELINE_COMBINED_CHARS  = 72_765;   // compound split-day rule (one card per modality)
+const BASELINE_COMBINED_TOKENS = 18_192;   // chars/4 at 2026-07-13 (headroom 1,308 @ 19,500 — consolidation pass due)
+const BASELINE_WORD_TOKENS     = 14_523;   // words*1.3
 
 // -----------------------------------------------------------------------------
 // Tests
