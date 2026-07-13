@@ -19,6 +19,8 @@ import {
   fallbackGoal,
   fallbackPhaseWeeks,
   fallbackSplit,
+  findRescueDate,
+  findRescueTarget,
   forceSplitLength,
   getUrlDryRun,
   goalModality,
@@ -31,6 +33,8 @@ import {
   parseGoalResponse,
   parsePlanResponse,
   parseWeaknessResponse,
+  RESCUE_GOAL_TEXT_MAX,
+  rescueGoalFromText,
   PLAN_DEFAULT_WEEKS,
   PLAN_MAX_WEEKS,
   PLAN_MIN_WEEKS,
@@ -272,6 +276,132 @@ Deno.test("fallbackGoal - profile goal wins, else canned text", () => {
   assertEquals(fallbackGoal(null).goal_text, FALLBACK_GOAL_TEXT);
   assertEquals(fallbackGoal("x").archetype, "open");
   assertStrictEquals(fallbackGoal("x").deadline, null);
+});
+
+// ── rescueGoalFromText (deterministic model-outage rescue) ────────────────────
+// TODAY is 2026-07-10 throughout.
+
+Deno.test("rescueGoalFromText - LIVE-FIRE input: typed Bronco event survives a model outage", () => {
+  // The exact input the 2026-07 outage lost to a 'maintain' fallback goal.
+  const r = rescueGoalFromText(
+    "Bronco fitness test on 2026-09-07, need sub 5:00",
+    "",
+    "maintain",
+    TODAY,
+  );
+  assertEquals(r.archetype, "event");
+  assertEquals(r.deadline, "2026-09-07");
+  assertEquals(r.target_value, "sub 5:00");
+  assertEquals(r.goal_text, "Bronco fitness test on 2026-09-07, need sub 5:00"); // verbatim
+  assertStrictEquals(r.metric, null); // never invented
+});
+
+Deno.test("rescueGoalFromText - LIVE-FIRE goal_text still drives a conditioning-dominant plan", () => {
+  // Step-4 wiring: index.ts computes goalModality(goal.goal_text, goal.metric)
+  // AFTER the fallback assignment, so the rescued goal must classify correctly.
+  const r = rescueGoalFromText(
+    "Bronco fitness test on 2026-09-07, need sub 5:00",
+    "",
+    "maintain",
+    TODAY,
+  );
+  assertEquals(goalModality(r.goal_text, r.metric), "conditioning");
+});
+
+Deno.test("rescueGoalFromText - month-name dates: 'Sep 12' / '12 Sep' / 'September 12' → next occurrence", () => {
+  assertEquals(rescueGoalFromText("trial game Sep 12", "", "", TODAY).deadline, "2026-09-12");
+  assertEquals(rescueGoalFromText("trial game on 12 Sep", "", "", TODAY).deadline, "2026-09-12");
+  assertEquals(rescueGoalFromText("wedding on September 12", "", "", TODAY).deadline, "2026-09-12");
+  assertEquals(rescueGoalFromText("comp 3rd August", "", "", TODAY).deadline, "2026-08-03");
+  assertEquals(rescueGoalFromText("trial game Sep 12", "", "", TODAY).archetype, "event");
+});
+
+Deno.test("rescueGoalFromText - month-name year rollover: date already passed this year → next year", () => {
+  assertEquals(rescueGoalFromText("season starts Feb 3", "", "", TODAY).deadline, "2027-02-03");
+  // Today itself is not strictly future → rolls a full year.
+  assertEquals(rescueGoalFromText("race on 10 July", "", "", TODAY).deadline, "2027-07-10");
+});
+
+Deno.test("rescueGoalFromText - explicit past year is rejected, never rolled over", () => {
+  const r = rescueGoalFromText("marathon Sep 12 2025", "", "", TODAY);
+  assertStrictEquals(r.deadline, null);
+  assertEquals(r.archetype, "open"); // no date, no target → open
+});
+
+Deno.test("rescueGoalFromText - past/today ISO dates rejected → open", () => {
+  const past = rescueGoalFromText("race on 2025-01-01", "", "maintain", TODAY);
+  assertStrictEquals(past.deadline, null);
+  assertEquals(past.archetype, "open");
+  assertEquals(past.goal_text, "race on 2025-01-01"); // text still kept verbatim
+  const today = rescueGoalFromText("race on 2026-07-10", "", "", TODAY);
+  assertStrictEquals(today.deadline, null); // not strictly future
+});
+
+Deno.test("rescueGoalFromText - impossible calendar dates rejected", () => {
+  assertStrictEquals(rescueGoalFromText("comp on Feb 30", "", "", TODAY).deadline, null);
+  assertStrictEquals(rescueGoalFromText("comp on 45 Sep", "", "", TODAY).deadline, null);
+  assertStrictEquals(rescueGoalFromText("comp on 2026-13-40", "", "", TODAY).deadline, null);
+});
+
+Deno.test("rescueGoalFromText - target without a date → archetype 'target'", () => {
+  const bw = rescueGoalFromText("deadlift 2xBW", "", "", TODAY);
+  assertEquals(bw.archetype, "target");
+  assertEquals(bw.target_value, "2xBW");
+
+  const kg = rescueGoalFromText("squat 180 kg", "", "", TODAY);
+  assertEquals(kg.archetype, "target");
+  assertEquals(kg.target_value, "180 kg");
+
+  const under = rescueGoalFromText("get bodyweight under 90 for summer", "", "", TODAY);
+  assertEquals(under.archetype, "target");
+  assertEquals(under.target_value, "under 90"); // unit-less; never swallows the next word
+
+  const sub = rescueGoalFromText("run 5k sub-20:00", "", "", TODAY);
+  assertEquals(sub.archetype, "target");
+  assertEquals(sub.target_value, "sub-20:00");
+});
+
+Deno.test("rescueGoalFromText - eventText with neither date nor target → open, text kept", () => {
+  const r = rescueGoalFromText("club rugby season", "", "maintain", TODAY);
+  assertEquals(r.archetype, "open");
+  assertEquals(r.goal_text, "club rugby season");
+  assertStrictEquals(r.deadline, null);
+  assertStrictEquals(r.target_value, null);
+});
+
+Deno.test("rescueGoalFromText - empty eventText: goal-ish freeText wins, archetype open", () => {
+  const r = rescueGoalFromText("", "want to get fitter for footy by Sep 12", "maintain", TODAY);
+  assertEquals(r.archetype, "open"); // freeText path never claims 'event'
+  assertEquals(r.goal_text, "want to get fitter for footy by Sep 12");
+  assertEquals(r.deadline, "2026-09-12"); // date still attached for clampWeeks
+});
+
+Deno.test("rescueGoalFromText - empty/garbage inputs → old profile-goal fallback exactly", () => {
+  assertEquals(rescueGoalFromText("", "", "maintain", TODAY), fallbackGoal("maintain"));
+  assertEquals(rescueGoalFromText("", "!!! ??? 123", null, TODAY), fallbackGoal(null)); // no 3 letters → not goal-ish
+  assertEquals(rescueGoalFromText("", "", "", TODAY).goal_text, FALLBACK_GOAL_TEXT);
+});
+
+Deno.test("rescueGoalFromText - goal_text capped at 200 chars", () => {
+  const long = "Bronco test " + "x".repeat(500);
+  const r = rescueGoalFromText(long, "", "", TODAY);
+  assert(r.goal_text.length <= RESCUE_GOAL_TEXT_MAX);
+  assert(r.goal_text.startsWith("Bronco test"));
+});
+
+Deno.test("findRescueDate - ISO wins over month-name; scans skip invalid candidates", () => {
+  assertEquals(findRescueDate("maybe 12 Sep or 2026-08-01", TODAY), "2026-08-01");
+  assertEquals(findRescueDate("2025-01-01 then 12 Sep", TODAY), "2026-09-12"); // past ISO skipped
+  assertStrictEquals(findRescueDate("no dates here", TODAY), null);
+  assertStrictEquals(findRescueDate("", TODAY), null);
+});
+
+Deno.test("findRescueTarget - most specific pattern wins; garbage → null", () => {
+  assertEquals(findRescueTarget("need sub 5:00 at 90 kg"), "sub 5:00"); // time beats plain kg
+  assertEquals(findRescueTarget("sub 20 5k"), "sub 20");
+  assertEquals(findRescueTarget("hold 1.5 x BW for reps"), "1.5 x BW");
+  assertStrictEquals(findRescueTarget("just vibes"), null);
+  assertStrictEquals(findRescueTarget(""), null);
 });
 
 // ── weakness parsing ──────────────────────────────────────────────────────────

@@ -8,8 +8,9 @@
 //                (biomechanics_ledger) + active memories (agent_coach_memories)
 //   2. GOAL      one flash-lite JSON call → agent_goals (drop existing actives,
 //                insert ONE primary) + merge {goal_archetype} into
-//                user_profiles.onboarding_tags. Model failure → deterministic
-//                fallback goal (never blocks).
+//                user_profiles.onboarding_tags. Model failure → one retry,
+//                then deterministic rescueGoalFromText on the athlete's own
+//                typed text (never blocks, never loses a typed event).
 //   3. WEAKNESS  optional flash-lite classify: niggle → biomechanics_ledger
 //                (severity 'note'); focus → secondary agent_goals row.
 //                Failure/none → skip quietly.
@@ -54,7 +55,6 @@ import {
   buildProgramStateInsert,
   buildWeaknessPrompt,
   clampWeeks,
-  fallbackGoal,
   forceSplitLength,
   getUrlDryRun,
   goalModality,
@@ -64,6 +64,7 @@ import {
   parseGoalResponse,
   parsePlanResponse,
   parseWeaknessResponse,
+  rescueGoalFromText,
   resolveDryRun,
   stripViolatingExercises,
   validatePlanBody,
@@ -114,6 +115,29 @@ async function callCheapModel(system: string, user: string): Promise<string | nu
     console.error("[onboarding-plan] cheap model threw", err);
     return null;
   }
+}
+
+// Live-fire 2026-07: a SINGLE transient flash-lite failure ("model unavailable"
+// → null) killed goal extraction while the pro plan call in the same request
+// succeeded — the outage class here is a per-request blip, not a sustained
+// provider outage. One retry after a short fixed delay recovers that class
+// with no dependency and bounded latency (+1.5s worst case per cheap call); a
+// second consecutive null is treated as real and falls through to the
+// deterministic path (rescueGoalFromText for the goal, skip for weakness).
+const CHEAP_RETRY_DELAY_MS = 1500;
+
+async function callCheapModelWithRetry(
+  system: string,
+  user: string,
+  label: string,
+): Promise<string | null> {
+  const first = await callCheapModel(system, user);
+  if (first !== null) return first;
+  console.warn(
+    `[onboarding-plan] ${label}: cheap model returned null — retrying once in ${CHEAP_RETRY_DELAY_MS}ms`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, CHEAP_RETRY_DELAY_MS));
+  return await callCheapModel(system, user);
 }
 
 // The one expensive call: gemini-2.5-pro, JSON mode, 4096 output tokens.
@@ -290,17 +314,24 @@ serve(async (req) => {
     const equipment = trainingProfile?.equipment_access ??
       (typeof profile?.equipment_access === "string" ? profile.equipment_access : null);
 
-    // ── 2. GOAL (one flash-lite call; deterministic fallback) ────────────────
+    // ── 2. GOAL (one flash-lite call, retried once; deterministic rescue) ────
     let goal: GoalResult;
     {
       const { system, user } = buildGoalPrompt({ eventText, freeText, profileGoal, todayIso: nowIso });
-      const raw = await callCheapModel(system, user);
+      const raw = await callCheapModelWithRetry(system, user, "goal extraction");
       const parsed = raw === null ? null : parseGoalResponse(raw, nowIso);
       if (parsed && parsed.ok) {
         goal = parsed.result;
       } else {
-        warn(`goal extraction fell back: ${parsed ? parsed.error : "model unavailable"}`);
-        goal = fallbackGoal(profileGoal);
+        // Deterministic rescue from the athlete's own typed text — never the
+        // bare profile.goal when they typed an event ("Bronco fitness test on
+        // 2026-09-07, need sub 5:00" must survive a model outage).
+        warn(
+          `goal extraction fell back: deterministic rescue from event text (${
+            parsed ? parsed.error : "model unavailable"
+          })`,
+        );
+        goal = rescueGoalFromText(eventText, freeText, profileGoal, nowIso);
       }
     }
 
@@ -347,7 +378,8 @@ serve(async (req) => {
     let weakness: WeaknessResult | null = null;
     if (weaknessText) {
       const { system, user } = buildWeaknessPrompt(weaknessText);
-      const raw = await callCheapModel(system, user);
+      // Same transient-null retry as goal extraction (shared cheap-model wrapper).
+      const raw = await callCheapModelWithRetry(system, user, "weakness classification");
       const parsed = raw === null ? null : parseWeaknessResponse(raw);
       if (parsed && parsed.ok && parsed.result.kind !== "none") {
         weakness = parsed.result;

@@ -461,6 +461,159 @@ export function fallbackGoal(profileGoal: unknown): GoalResult {
   };
 }
 
+// ── Deterministic goal rescue (model-outage fallback) ─────────────────────────
+//
+// Live-fire 2026-07: a transient flash-lite outage nulled goal extraction while
+// the pro plan call in the SAME request succeeded. The old fallback was
+// fallbackGoal(profile.goal) → goal_text 'maintain', archetype 'open' — the
+// typed event ("Bronco fitness test on 2026-09-07, need sub 5:00") was lost
+// entirely and the plan went generic. rescueGoalFromText is the replacement:
+// a zero-model, regex-only extraction from the athlete's own typed text, so an
+// outage degrades to "structured but unpolished" instead of "goal lost".
+
+export const RESCUE_GOAL_TEXT_MAX = 200;
+
+const MONTH_INDEX: Record<string, number> = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+};
+
+// Month-name date styles: "12 Sep" / "12th September 2026" (day first) and
+// "Sep 12" / "September 12, 2026" (month first). [a-z]* swallows the rest of
+// the month word ("Sept", "September"); the ordinal suffix is optional.
+const RESCUE_DAY_FIRST_RE =
+  /\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s*(\d{4}))?\b/gi;
+const RESCUE_MONTH_FIRST_RE =
+  /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?\b/gi;
+
+// Target styles, most specific first so "sub 5:00" never truncates to "sub 5":
+// sub-times, sub-numbers, "under N[unit]", "XxBW" multiples, plain "N kg/km".
+const RESCUE_TARGET_RES: readonly RegExp[] = [
+  /\bsub[\s-]?\d{1,2}:\d{2}(?::\d{2})?\b/i,
+  /\bsub[\s-]?\d+(?:\.\d+)?\s?(?:kg|km|k|s|min(?:s|utes)?)?\b/i,
+  /\bunder\s*\d+(?:\.\d+)?(?:\s?(?:kgs?|km|lbs?|%|min(?:s|utes)?|sec(?:s|onds)?))?\b/i,
+  /\b\d+(?:\.\d+)?\s?[x×]\s?bw\b/i,
+  /\b\d+(?:\.\d+)?\s?(?:kg|km)\b/i,
+];
+
+/** YYYY-MM-DD when (y, m, d) is a real calendar date (round-trip check), else null. */
+function validDateString(y: number, m: number, d: number): string | null {
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+/**
+ * Resolve a month-name date match. Explicit year: validate + strictly-future
+ * (a stated past year is rejected outright, never rolled over). No year: the
+ * next occurrence — this year if still strictly ahead, else next year (the
+ * strictly-future rule mirrors normalizeDeadline).
+ */
+function resolveMonthNameDate(
+  day: number,
+  monthName: string,
+  yearRaw: string | undefined,
+  today: string,
+): string | null {
+  const month = MONTH_INDEX[monthName.toLowerCase().slice(0, 3)];
+  if (!month) return null;
+  if (yearRaw) {
+    const iso = validDateString(Number(yearRaw), month, day);
+    return iso && iso > today ? iso : null;
+  }
+  const todayYear = Number(today.slice(0, 4));
+  const thisYear = validDateString(todayYear, month, day);
+  if (thisYear && thisYear > today) return thisYear;
+  const nextYear = validDateString(todayYear + 1, month, day);
+  return nextYear && nextYear > today ? nextYear : null;
+}
+
+/**
+ * First valid, strictly-future date in the text: ISO YYYY-MM-DD wins, then
+ * day-first month names, then month-first. Past/invalid candidates are skipped
+ * (never "repaired") — same hallucination stance as normalizeDeadline.
+ */
+export function findRescueDate(text: string, todayIso: string): string | null {
+  if (typeof text !== "string" || !text) return null;
+  const today = todayIso.slice(0, 10);
+
+  for (const m of text.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) {
+    const iso = validDateString(Number(m[1]), Number(m[2]), Number(m[3]));
+    if (iso && iso > today) return iso;
+  }
+  for (const m of text.matchAll(RESCUE_DAY_FIRST_RE)) {
+    const iso = resolveMonthNameDate(Number(m[1]), m[2], m[3], today);
+    if (iso) return iso;
+  }
+  for (const m of text.matchAll(RESCUE_MONTH_FIRST_RE)) {
+    const iso = resolveMonthNameDate(Number(m[2]), m[1], m[3], today);
+    if (iso) return iso;
+  }
+  return null;
+}
+
+/** First target-looking phrase in the text ("sub 5:00", "under 90kg", "2xBW", "140 kg"). */
+export function findRescueTarget(text: string): string | null {
+  if (typeof text !== "string" || !text) return null;
+  for (const re of RESCUE_TARGET_RES) {
+    const m = text.match(re);
+    if (m) {
+      const t = m[0].trim().slice(0, GOAL_TARGET_MAX).trim();
+      if (t) return t;
+    }
+  }
+  return null;
+}
+
+/**
+ * Deterministic rescue when the goal-extraction model path fails (even after
+ * the retry in index.ts). Replaces the bare profile.goal fallback:
+ *   1. eventText non-empty → goal_text is the athlete's text verbatim
+ *      (trimmed, ≤ RESCUE_GOAL_TEXT_MAX); archetype 'event' when a valid
+ *      future date was found in eventText/freeText, else 'target' when a
+ *      target phrase was found, else 'open'.
+ *   2. else freeText with goal-ish content (≥3 consecutive letters) →
+ *      goal_text from freeText, archetype 'open' (date/target still attached
+ *      when present — they feed clampWeeks / the plan prompt).
+ *   3. else → fallbackGoal(profileGoal), exactly the old behaviour.
+ * metric stays null throughout: the rescue quotes the athlete, it never
+ * invents measurements. goalModality() keys off goal_text, so a rescued
+ * "Bronco…" goal still drives a conditioning-dominant plan.
+ */
+export function rescueGoalFromText(
+  eventText: string,
+  freeText: string,
+  profileGoal: unknown,
+  todayIso: string,
+): GoalResult {
+  const event = typeof eventText === "string" ? eventText.trim() : "";
+  const free = typeof freeText === "string" ? freeText.trim() : "";
+
+  const deadline = findRescueDate(event, todayIso) ?? findRescueDate(free, todayIso);
+  const target = findRescueTarget(event) ?? findRescueTarget(free);
+
+  if (event) {
+    return {
+      archetype: deadline ? "event" : (target ? "target" : "open"),
+      goal_text: event.slice(0, RESCUE_GOAL_TEXT_MAX).trim(),
+      metric: null,
+      target_value: target,
+      deadline,
+    };
+  }
+  if (free && /[a-z]{3,}/i.test(free)) {
+    return {
+      archetype: "open",
+      goal_text: free.slice(0, RESCUE_GOAL_TEXT_MAX).trim(),
+      metric: null,
+      target_value: target,
+      deadline,
+    };
+  }
+  return fallbackGoal(profileGoal);
+}
+
 // ── Weakness classification: prompt + parser ──────────────────────────────────
 
 export function buildWeaknessPrompt(weaknessText: string): { system: string; user: string } {
