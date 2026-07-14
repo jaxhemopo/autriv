@@ -10,7 +10,8 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders, json } from "../_shared/http.ts";
-import { assembleContextPacket, saveCardWithSafety, type SafetyHint, type Supa } from "../_shared/coach.ts";
+import { assembleContextPacket, saveCardWithSafety, type RemovedExercise, type SafetyHint, type Supa } from "../_shared/coach.ts";
+import { promisesCardWrite } from "../_shared/promise_guard.ts";
 // T-FINAL wiring: memory tools + tier budget + episode rollover host.
 import { applyRemember, applyRevise } from "../_shared/memory_write.ts";
 import { applyPlanRevision } from "../_shared/plan_write.ts";
@@ -156,15 +157,19 @@ serve(async (req) => {
     // actions (those are the whole point of the re-plan).
     const succeededTypes = new Set<string>();
     const CARD_ACTIONS = new Set(["write_card", "adapt_card", "edit_exercise"]);
+    // Exercises the condition screen stripped from SAVED cards this request
+    // (safety_screen.ts). Deterministically appended to the reply below so the
+    // athlete always knows the real card (TRUTHFULNESS rule) — a strip does
+    // NOT force a replan, only a full-card rejection does.
+    const strippedRemovals: RemovedExercise[] = [];
+    // No-promises enforcement guard: at most ONE forced replan per request.
+    let promiseReplanUsed = false;
     // The model may act with one OR MORE tools in a turn; run them in order.
     // One re-plan if the backstop rejects any step. Every decision is traced.
     for (let pass = 0; pass < 2; pass++) {
       const steps = toSteps(decision);
-      if (steps.length === 0) {
-        if (pass === 0) trace.push({ pass, steps: [] }); // the model chose to just talk
-        break;
-      }
-
+      // Trace shape preserved: pass-0 always traced (even "just talk" []);
+      // a later pass is traced only when it actually carried steps.
       const tSteps: TraceStep[] = steps.map((s) => ({ action: s.action, args: traceArgs(s.args), status: "pending" }));
       let rejected: { action: string; violations?: { exercise: string; restriction: string }[] } | null = null;
       for (let i = 0; i < steps.length; i++) {
@@ -174,32 +179,68 @@ serve(async (req) => {
         }
         const result = await runTool(supabase, user.id, date, packet, steps[i]);
         tSteps[i].status = result.status;
+        if (result.removed?.length) {
+          tSteps[i].removed = result.removed;
+          // Saved-but-stripped: surface in the reply; no replan needed.
+          if (result.status === "ok") strippedRemovals.push(...result.removed);
+        }
         if (result.status === "rejected") { rejected = { action: steps[i].action, violations: result.violations }; break; }
         if (result.status === "ok") succeededTypes.add(steps[i].action);
         // Refresh so a later step sees the effect of an earlier one (e.g. adapt after a log).
         packet = await assembleContextPacket(supabase, user.id, date);
       }
-      trace.push({ pass, steps: tSteps });
-      if (!rejected) break; // every step ran ok
+      if (pass === 0 || steps.length > 0) trace.push({ pass, steps: tSteps });
 
-      // Feed the rejection back with specific banned keywords so the model
-      // knows exactly what to avoid on the re-plan.
-      hadReplan = true;
-      const violationList = rejected.violations?.map((v) => `${v.exercise} (matches: ${v.restriction})`).join("; ") ?? "unknown";
-      const allBanned = packet?.safety_hints
-        ?.flatMap((h: SafetyHint) => h.banned_keywords ?? [])
-        ?.filter(Boolean) ?? [];
-      const bannedStr = allBanned.length > 0
-        ? `\n\nFULL LIST of BANNED keywords for this athlete — do NOT use any exercise whose name contains these: ${allBanned.join(", ")}. Pick COMPLETELY different movements.`
-        : "";
-      const toolNote = `Your "${rejected.action}" was BLOCKED by the safety backstop. Rejected exercises: ${violationList}.${bannedStr}\n\nRewrite the card with safe alternatives and explain what you changed.`;
-      // Replan call: re-anchor the logging rules in case the user's prior turn
-      // also contained a goal / readiness signal that the first pass missed.
-      r = await decide(buildSystemPrompt(date, packet) + "\n\nSYSTEM: " + toolNote + COACHING_RULES, messages, forceProvider);
-      decision = r.decision;
-      turnProvider = r.provider;
-      turnCount += 1;
-      addUsage(usage, r.usage);
+      if (rejected) {
+        // Feed the rejection back with specific banned keywords so the model
+        // knows exactly what to avoid on the re-plan.
+        hadReplan = true;
+        const violationList = rejected.violations?.map((v) => `${v.exercise} (matches: ${v.restriction})`).join("; ") ?? "unknown";
+        const allBanned = packet?.safety_hints
+          ?.flatMap((h: SafetyHint) => h.banned_keywords ?? [])
+          ?.filter(Boolean) ?? [];
+        const bannedStr = allBanned.length > 0
+          ? `\n\nFULL LIST of BANNED keywords for this athlete — do NOT use any exercise whose name contains these: ${allBanned.join(", ")}. Pick COMPLETELY different movements.`
+          : "";
+        const toolNote = `Your "${rejected.action}" was BLOCKED by the safety backstop. Rejected exercises: ${violationList}.${bannedStr}\n\nRewrite the card with safe alternatives and explain what you changed.`;
+        // Replan call: re-anchor the logging rules in case the user's prior turn
+        // also contained a goal / readiness signal that the first pass missed.
+        r = await decide(buildSystemPrompt(date, packet) + "\n\nSYSTEM: " + toolNote + COACHING_RULES, messages, forceProvider);
+        decision = r.decision;
+        turnProvider = r.provider;
+        turnCount += 1;
+        addUsage(usage, r.usage);
+        continue;
+      }
+
+      // ── No-promises enforcement (deterministic; live-fire fix 2026-07-14) ──
+      // The model repeatedly SAID it would create a card without calling a
+      // card tool. If this pass ran NO card action, none succeeded earlier in
+      // the request, and the reply text promises a card/session write, force
+      // ONE replan through the SAME machinery. Guards: pass 0 only (a later
+      // decision's steps would never execute — the loop bound is 2), at most
+      // one forced replan per request, never on degraded turns (daily_capped
+      // turns already returned before this loop).
+      const cardActionSucceeded = Array.from(succeededTypes).some((t) => CARD_ACTIONS.has(t));
+      const stepsHadCardAction = steps.some((s) => CARD_ACTIONS.has(s.action));
+      if (
+        pass === 0 && !promiseReplanUsed && !forceProvider &&
+        !stepsHadCardAction && !cardActionSucceeded &&
+        promisesCardWrite(decision?.message)
+      ) {
+        promiseReplanUsed = true;
+        hadReplan = true;
+        const promiseNote =
+          "SYSTEM: you promised a card but called no card tool. Either call write_card now or rewrite the reply without promising one.";
+        r = await decide(buildSystemPrompt(date, packet) + "\n\nSYSTEM: " + promiseNote + COACHING_RULES, messages, forceProvider);
+        decision = r.decision;
+        turnProvider = r.provider;
+        turnCount += 1;
+        addUsage(usage, r.usage);
+        continue;
+      }
+
+      break; // every step ran ok and the reply makes no unkept promises
     }
 
     // Always return the freshest cards so the pinned views update.
@@ -242,7 +283,23 @@ serve(async (req) => {
     // period; a noop the rest of the time. Never blocks the reply.
     fireAndForget(`${SUPABASE_URL}/functions/v1/memory-maintenance`, { user_id: user.id, date });
 
-    const reply = decision?.message?.trim() || "Done.";
+    let reply = decision?.message?.trim() || "Done.";
+    // Deterministic truthfulness append: if the condition screen stripped
+    // exercises from a card that still SAVED, the model's message was written
+    // before the strip and may describe movements no longer on the card. Name
+    // the removals so the athlete always knows the real card (no model call).
+    if (strippedRemovals.length > 0) {
+      const seen = new Set<string>();
+      const lines = strippedRemovals
+        .filter((rm) => {
+          const k = rm.name.toLowerCase().trim();
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        })
+        .map((rm) => `• ${rm.name} — ${rm.reason}`);
+      reply += `\n\nSafety note — I removed these from your card automatically:\n${lines.join("\n")}`;
+    }
     return json({ reply, cards: packet.today_cards, usage, packet, trace }, 200);
   } catch (error) {
     console.error("coach-chat error:", error);
@@ -307,7 +364,7 @@ function toSteps(d: Decision | null): ActionStep[] {
 }
 
 // ---- Decision trace (the "what did the model choose" signal for the dev UI) ---
-interface TraceStep { action: string; args: Record<string, unknown>; status: string; }
+interface TraceStep { action: string; args: Record<string, unknown>; status: string; removed?: RemovedExercise[]; }
 interface TraceTurn { pass: number; steps: TraceStep[]; }
 
 // Compact view of a step's args for the trace. Heavy fields (full prescriptions) are
@@ -728,6 +785,7 @@ RULES:
 - WEEKLY-REVIEW: when the athlete asks to review the week / plan the week ahead, structure ONE reply in three beats. (1) Roundup: last_week summary + exercise_state deltas + the readiness pattern — numbers first, no padding; fold in weekly nutrition adherence ONLY if coverage.state is "active" (otherwise the food stats don't exist — say nothing). (2) The week ahead: propose this week's session structure from training_profile (days/window), schedule + sport_calendar memories, and last_week's outlook. (3) Ask what needs to change — travel, games, niggles, plans — and adapt cards via the normal tools in FOLLOW-UP turns. Do not write the whole week's cards in this turn; today's card at most.
 - RESPECT THE SPLIT + DON'T REPEAT. When program.plan_exists is true, build today's session to program.today_focus (e.g. today_focus "upper" => an upper-body session; "conditioning" => the Bronco/engine work; "recovery"/"rest" => mobility or active recovery, NOT heavy loading). TODAY'S SESSION TYPE IS FIXED BY THE PLAN: keep today's card to the split's modality — do NOT fold conditioning, mobility, or another modality into a strength/lower day (or vice versa) unless the athlete explicitly asks. A split slot MAY name two modalities ("upper + conditioning") — that day carries one SEPARATE card per modality, still never blended into one card. Different modalities are SEPARATE cards on their own split days; when several genuinely apply today, emit one card action per session type, never a blended card. KEEP THE CARD TYPE HONEST: workout_type MUST match the actual content — a mobility session is type "mobility", never "strength"; a card whose type contradicts its title/exercises is a bug. Cross-check ATHLETE CONTEXT.recent_sessions: do NOT re-serve yesterday's exact movements, and do NOT stack the same focus (e.g. lower) on back-to-back days unless the split explicitly calls for it. Vary the stimulus while serving program.block_intent.
 - DON'T SWAP WITHOUT CAUSE. Only change an exercise when the athlete requests it or a readiness/injury signal requires it. Never restructure the session or swap movements the athlete didn't ask about and no constraint flags — an unprompted rewrite erodes trust in the plan.
+- NO PROMISES: never say you will create or adjust a card unless you are calling the tool in this same turn.
 - TODAY ONLY - no future-card writes. write_card / edit_exercise / adapt_card act ONLY on TODAY's active session(s). You are FORBIDDEN from creating or adapting a card for a FUTURE day (e.g. "tomorrow's conditioning"), even if the athlete asks about tomorrow or the rest of the week. You MAY discuss future programming CONCEPTUALLY (it's in program.split / block_intent) and answer in "message", but you may ONLY emit card-writing JSON for the CURRENT day. If asked to build a future session, describe it in "message" and leave "actions" empty.
 - "Add a mobility session" => write_card type:"mobility" (the weights card stays put). NEVER overwrite a different session type.
 - No card of that type yet and they want it => write_card for that type.
@@ -997,7 +1055,14 @@ function tryRepairTruncatedJson(s: string): string | null {
 
 // ---- Tool execution ----------------------------------------------------------
 
-interface ToolResult { status: "ok" | "rejected" | "noop"; violations?: { exercise: string; restriction: string }[]; }
+interface ToolResult {
+  status: "ok" | "rejected" | "noop";
+  violations?: { exercise: string; restriction: string }[];
+  // Exercises stripped by the deterministic condition screen while the card
+  // still SAVED (safety_screen.ts via saveCardWithSafety). Surfaced in the
+  // trace + appended to the reply so the athlete always knows the real card.
+  removed?: RemovedExercise[];
+}
 
 // deno-lint-ignore no-explicit-any
 async function runTool(supabase: Supa, userId: string, date: string, packet: any, d: ActionStep): Promise<ToolResult> {
@@ -1013,8 +1078,11 @@ async function runTool(supabase: Supa, userId: string, date: string, packet: any
         exercises: Array.isArray(a.exercises) ? a.exercises : [],
       };
       const r = await saveCardWithSafety(supabase, userId, card);
-      if (r.status === "ok") { fireResolveDemo(r.card_id, r.exercises); return { status: "ok" }; }
-      return { status: "rejected", violations: r.violations };
+      if (r.status === "ok") {
+        fireResolveDemo(r.card_id, r.exercises);
+        return { status: "ok", ...(r.removed?.length ? { removed: r.removed } : {}) };
+      }
+      return { status: "rejected", violations: r.violations, ...(r.removed?.length ? { removed: r.removed } : {}) };
     }
     case "edit_exercise": {
       const a = d.args ?? {};
@@ -1047,8 +1115,11 @@ async function runTool(supabase: Supa, userId: string, date: string, packet: any
         exercises,
       };
       const r = await saveCardWithSafety(supabase, userId, card);
-      if (r.status === "ok") { fireResolveDemo(r.card_id, r.exercises); return { status: "ok" }; }
-      return { status: "rejected", violations: r.violations };
+      if (r.status === "ok") {
+        fireResolveDemo(r.card_id, r.exercises);
+        return { status: "ok", ...(r.removed?.length ? { removed: r.removed } : {}) };
+      }
+      return { status: "rejected", violations: r.violations, ...(r.removed?.length ? { removed: r.removed } : {}) };
     }
     case "adapt_card": {
       const a = d.args ?? {};
@@ -1072,8 +1143,11 @@ async function runTool(supabase: Supa, userId: string, date: string, packet: any
           exercises: Array.isArray(a.exercises) ? a.exercises : [],
         };
         const r = await saveCardWithSafety(supabase, userId, card);
-        if (r.status === "ok") { fireResolveDemo(r.card_id, r.exercises); return { status: "ok" }; }
-        return { status: "rejected", violations: r.violations };
+        if (r.status === "ok") {
+          fireResolveDemo(r.card_id, r.exercises);
+          return { status: "ok", ...(r.removed?.length ? { removed: r.removed } : {}) };
+        }
+        return { status: "rejected", violations: r.violations, ...(r.removed?.length ? { removed: r.removed } : {}) };
       }
       // The model emits the FULL adapted list; if it omits it, keep the existing movements.
       const exercises = Array.isArray(a.exercises) && a.exercises.length
@@ -1091,8 +1165,11 @@ async function runTool(supabase: Supa, userId: string, date: string, packet: any
         exercises,
       };
       const r = await saveCardWithSafety(supabase, userId, card);
-      if (r.status === "ok") { fireResolveDemo(r.card_id, r.exercises); return { status: "ok" }; }
-      return { status: "rejected", violations: r.violations };
+      if (r.status === "ok") {
+        fireResolveDemo(r.card_id, r.exercises);
+        return { status: "ok", ...(r.removed?.length ? { removed: r.removed } : {}) };
+      }
+      return { status: "rejected", violations: r.violations, ...(r.removed?.length ? { removed: r.removed } : {}) };
     }
     case "update_biomechanics": {
       const a = d.args ?? {};

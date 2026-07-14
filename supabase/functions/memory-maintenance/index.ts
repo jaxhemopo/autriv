@@ -630,6 +630,11 @@ HARD RULES:
       failures.push(`${workoutType}:safety_rejected`);
       continue;
     }
+    // Non-interactive path: a card stripped by the condition screen
+    // (safety_screen.ts) is fine as-is — record what was removed and move on.
+    if (res.removed?.length) {
+      failures.push(`${workoutType}:screened(${res.removed.map((r) => r.name).join(", ")})`);
+    }
     generated.push(workoutType);
   }
 

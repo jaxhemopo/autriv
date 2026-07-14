@@ -15,6 +15,7 @@ import {
   buildWeaknessPrompt,
   clampWeeks,
   DEFAULT_TRAINING_DAYS,
+  deriveSeedCardType,
   FALLBACK_GOAL_TEXT,
   fallbackGoal,
   fallbackPhaseWeeks,
@@ -26,6 +27,7 @@ import {
   goalModality,
   isValidUUID,
   modalityDirective,
+  modalityWorkoutType,
   mergeOnboardingTags,
   normalizeDays,
   normalizeDeadline,
@@ -835,4 +837,48 @@ Deno.test("validateTodayCard - log_type tolerance: valid kept, garbage omitted",
   assertEquals(c!.exercises[1].log_type, "distance_time");
   assertStrictEquals(c!.exercises[2].log_type, undefined);
   assertStrictEquals(c!.exercises[3].log_type, undefined);
+});
+
+// ── deriveSeedCardType (honest seed-card type, live-fire fix 2026-07-14) ──────
+
+Deno.test("modalityWorkoutType - slot label conventions map to workout types", () => {
+  assertEquals(modalityWorkoutType("upper"), "strength");
+  assertEquals(modalityWorkoutType("lower"), "strength");
+  assertEquals(modalityWorkoutType("full-body"), "strength");
+  assertEquals(modalityWorkoutType("conditioning"), "conditioning");
+  assertEquals(modalityWorkoutType("engine"), "conditioning");
+  assertEquals(modalityWorkoutType("running"), "conditioning");
+  assertEquals(modalityWorkoutType("mobility"), "mobility");
+  assertEquals(modalityWorkoutType("rehab"), "rehab-prehab");
+});
+
+Deno.test("deriveSeedCardType - slot 'upper' → strength, model's type IGNORED", () => {
+  assertEquals(deriveSeedCardType(["upper", "lower", "conditioning"], "strength"), "strength");
+  // The live-fire bug: conditioning content labelled by the model — the slot wins.
+  assertEquals(deriveSeedCardType(["upper", "lower", "conditioning"], "conditioning"), "strength");
+  assertEquals(deriveSeedCardType(["upper"], "mobility"), "strength");
+});
+
+Deno.test("deriveSeedCardType - slot 'conditioning' → conditioning regardless of model type", () => {
+  assertEquals(deriveSeedCardType(["conditioning", "upper"], "strength"), "conditioning");
+  assertEquals(deriveSeedCardType(["conditioning"], null), "conditioning");
+});
+
+Deno.test("deriveSeedCardType - compound 'upper + conditioning' keeps model type when it matches a slot modality", () => {
+  assertEquals(deriveSeedCardType(["upper + conditioning", "lower"], "conditioning"), "conditioning");
+  assertEquals(deriveSeedCardType(["upper + conditioning", "lower"], "strength"), "strength");
+  assertEquals(deriveSeedCardType(["upper + conditioning"], "Conditioning"), "conditioning"); // case-insensitive
+});
+
+Deno.test("deriveSeedCardType - compound slot + non-matching model type → first modality", () => {
+  assertEquals(deriveSeedCardType(["upper + conditioning"], "mobility"), "strength");
+  assertEquals(deriveSeedCardType(["conditioning + upper"], "mobility"), "conditioning");
+  assertEquals(deriveSeedCardType(["upper + conditioning"], null), "strength");
+});
+
+Deno.test("deriveSeedCardType - mobility/rehab slots and degenerate input", () => {
+  assertEquals(deriveSeedCardType(["mobility"], "strength"), "mobility");
+  assertEquals(deriveSeedCardType(["rehab"], "strength"), "rehab-prehab");
+  assertEquals(deriveSeedCardType([], "conditioning"), "strength");   // empty split → honest default
+  assertEquals(deriveSeedCardType(null, "conditioning"), "strength"); // garbage split → honest default
 });

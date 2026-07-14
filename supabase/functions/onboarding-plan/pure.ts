@@ -767,6 +767,51 @@ export function splitSlotModalities(slot: unknown): string[] {
   return out;
 }
 
+// ── Honest seed-card type (derived from split[0], never trusted) ─────────────
+//
+// Live-fire 2026-07: an onboarding seed card carried conditioning content
+// (incline treadmill walk, KB swings, farmer carry) but workout_type
+// 'strength' — validateTodayCard's `capString(v.type, 40) ?? "strength"`
+// trusted the model. The label is now DERIVED from the split, exactly the way
+// memory-maintenance derives daily-card types (splitSlotModalities +
+// slotWorkoutType conventions).
+
+/**
+ * Slot modality label → agent_workout_cards.workout_type. Mirrors
+ * memory-maintenance/index.ts slotWorkoutType — keep the two in sync.
+ */
+export function modalityWorkoutType(label: string): string {
+  const l = String(label ?? "").toLowerCase();
+  if (/conditioning|engine|run/.test(l)) return "conditioning";
+  if (/mobility/.test(l)) return "mobility";
+  if (/rehab/.test(l)) return "rehab-prehab";
+  return "strength";
+}
+
+/**
+ * The seed card is day 1 of the plan, so its slot is split[0]. The type is the
+ * slot's modality — the model's own type string is IGNORED, with one
+ * exception: on a COMPOUND slot ("upper + conditioning") the model's type is
+ * kept when it matches one of the slot's modalities (it chose which half to
+ * seed), else the first modality wins.
+ *
+ * NOTE: this is TYPE HONESTY only — the label must match what the system
+ * tracks (split slot ↔ workout_type). A content mismatch (e.g. treadmill +
+ * swings programmed on an 'upper' slot) is NOT corrected here; the exercises
+ * are the model's content and the safety screen/backstop govern them.
+ */
+export function deriveSeedCardType(split: unknown, modelType: unknown): string {
+  const first = Array.isArray(split) ? split[0] ?? null : null;
+  const modalities = splitSlotModalities(first);
+  if (modalities.length === 0) return "strength"; // degenerate slot — honest default
+  const types = modalities.map(modalityWorkoutType);
+  if (types.length > 1) {
+    const m = typeof modelType === "string" ? modelType.trim().toLowerCase() : "";
+    if (m && types.includes(m)) return m;
+  }
+  return types[0];
+}
+
 // ── Plan generation: prompt + parser ──────────────────────────────────────────
 
 export interface PlanPromptInput {

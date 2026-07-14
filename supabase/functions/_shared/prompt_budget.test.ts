@@ -126,14 +126,17 @@ const TOKENS_WORD_COMBINED = approxTokensWordBased(COMBINED);
 const MAX_PROMPT_TOKENS = 19_500;
 
 // Historical baselines — documented for future reference. Re-baselined
-// 2026-07-03 (second time) for the T-FINAL memory-map wiring: remember /
-// revise_memory action docs, MEMORY-AWARE + REAR-VIEW rules, extended
-// ATHLETE CONTEXT field list, plus Jax's post-cycle-51 rule refinements.
-// Previous baselines: 62,980 / 15,745 / 12,634 (2026-07-03 first);
-// 59,729 / 14,933 / 12,005 (B-020, cycle 37).
-const BASELINE_COMBINED_CHARS  = 72_765;   // compound split-day rule (one card per modality)
-const BASELINE_COMBINED_TOKENS = 18_192;   // chars/4 at 2026-07-13 (headroom 1,308 @ 19,500 — consolidation pass due)
-const BASELINE_WORD_TOKENS     = 14_523;   // words*1.3
+// 2026-07-14 for the NO PROMISES rule (one line in the RULES list; the
+// deterministic promise-replan enforcement lives in code, not the prompt).
+// MEASURED via the node-replicated extraction of buildSystemPrompt +
+// COACHING_RULES — never guessed (a previous session wrote guessed values
+// and they were wrong).
+// Previous baselines: 72,765 / 18,192 / 14,523 (2026-07-13, compound split-day
+// rule); 62,980 / 15,745 / 12,634 (2026-07-03 second); 59,729 / 14,933 /
+// 12,005 (B-020, cycle 37).
+const BASELINE_COMBINED_CHARS  = 72_874;   // NO PROMISES rule (2026-07-14)
+const BASELINE_COMBINED_TOKENS = 18_219;   // chars/4 (headroom 1,281 @ 19,500 — consolidation pass due)
+const BASELINE_WORD_TOKENS     = 14_551;   // words*1.3
 
 // -----------------------------------------------------------------------------
 // Tests

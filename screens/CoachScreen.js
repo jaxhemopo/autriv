@@ -48,6 +48,17 @@ const EMPTY_STATE_LINE = 'Tell me how you\'re feeling today, or ask for a sessio
 const WEEKLY_REVIEW_PROMPT =
   "Let's do the weekly review — how did last week actually go, and what's the plan for this week?";
 
+// Quick-chat chips above the composer (mirrors TrainingScreen's HERO_ASKS
+// pattern): tap prefills the composer — the athlete reviews and sends it
+// themselves, never auto-sent. Shown only while the composer is empty and
+// no turn is in flight, so the row never fights the keyboard for space.
+const QUICK_ASKS = [
+  "Mobility for today's session?",
+  '15 min — quick conditioning hit',
+  'How should I warm up?',
+  "Swap one exercise on today's card",
+];
+
 // ---- Palette (mirrors coach-web-tester/app/globals.css :root) ---------------
 // The coach surface is intentionally dark regardless of app theme.
 const P = {
@@ -1174,6 +1185,34 @@ export default function CoachScreen({ navigation, route }) {
           </View>
         )}
 
+        {/* Quick-chat chips — convenience prefill row, hidden the moment the
+            composer has text or a turn is in flight. Tap seeds the SAME input
+            state the seed/prefill mechanism writes into; never auto-sends. */}
+        {input.length === 0 && !busy && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            style={styles.quickAskRow}
+            contentContainerStyle={styles.quickAskContent}
+          >
+            {QUICK_ASKS.map((ask) => (
+              <TouchableOpacity
+                key={ask}
+                onPress={() => {
+                  hapticLight();
+                  setInput(ask);
+                }}
+                style={styles.quickAskChip}
+                accessibilityRole="button"
+                accessibilityLabel={`Ask: ${ask}`}
+              >
+                <Text style={styles.quickAskChipText}>{ask}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        )}
+
         {/* Composer */}
         <View style={styles.composer}>
           <TextInput
@@ -1740,6 +1779,28 @@ const styles = StyleSheet.create({
   pfConfirmText: {
     fontSize: 13,
     color: P.muted,
+  },
+  // ---- Quick-ask chips (mirrors TrainingScreen's heroAskChip look) ----
+  quickAskRow: {
+    flexGrow: 0, // never steal vertical space from the feed
+  },
+  quickAskContent: {
+    paddingHorizontal: 12,
+    paddingBottom: 8,
+    gap: 8,
+  },
+  quickAskChip: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: P.card,
+  },
+  quickAskChipText: {
+    color: P.muted,
+    fontSize: 12,
+    fontWeight: '500',
   },
   // ---- Composer ----
   composer: {

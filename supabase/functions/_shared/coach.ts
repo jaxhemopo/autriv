@@ -7,6 +7,9 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { projectMemoriesForPacket, rankMemoriesForPacket } from "./memory.ts";
 import { clockDrift, deriveCurrentWeek, derivePhaseFor } from "./plan_clock.ts";
 import { classifyNutritionCoverage, type NutritionCoverage } from "./nutrition_coverage.ts";
+import { detectConditions, screenExercises, type RemovedExercise } from "./safety_screen.ts";
+
+export type { RemovedExercise } from "./safety_screen.ts";
 
 // deno-lint-ignore no-explicit-any
 export type Supa = ReturnType<typeof createClient<any>>;
@@ -1079,6 +1082,24 @@ export async function loadSevereRestrictions(supabase: Supa, userId: string) {
   return (data ?? []) as { restriction_type: string | null; body_part: string; description: string }[];
 }
 
+// ALL active ledger rows (any severity). One read serves BOTH deterministic
+// floors in saveCardWithSafety: the condition screen (safety_screen.ts — note
+// rows count: condition facts like "diastasis recti" are stored at severity
+// 'note') and the severe-injury backstop (checkViolations, filtered in JS).
+export async function loadActiveLedgerRows(supabase: Supa, userId: string) {
+  const { data } = await supabase
+    .from("biomechanics_ledger")
+    .select("restriction_type, body_part, description, severity")
+    .eq("user_id", userId)
+    .eq("status", "active");
+  return (data ?? []) as {
+    restriction_type: string | null;
+    body_part: string;
+    description: string;
+    severity: string | null;
+  }[];
+}
+
 // Deterministic catastrophic-only check. Two deterministic floors, both severe-only:
 // (1) restriction_type keyword bans; (2) body-region bans for ANY severe row (covers the
 // gap where a severe injury has no restriction_type set). Both LLM-bypassed.
@@ -1118,11 +1139,17 @@ export function checkViolations(
   return violations;
 }
 
+// `removed` (both arms): exercises stripped by the deterministic condition
+// screen (safety_screen.ts). On "ok" the card saved WITHOUT them — callers
+// should surface the substitutions. On "rejected" with a `reason`, EVERY
+// exercise was screened out (violations mirror the removals so existing
+// rejection→replan plumbing works unchanged).
 export type SaveResult =
-  | { status: "ok"; card_id: string; exercises: Record<string, unknown>[] }
-  | { status: "rejected"; violations: Violation[] };
+  | { status: "ok"; card_id: string; exercises: Record<string, unknown>[]; removed?: RemovedExercise[] }
+  | { status: "rejected"; violations: Violation[]; removed?: RemovedExercise[]; reason?: string };
 
-// Resolve -> backstop -> persist. The ONE write path; both render & generate use it.
+// Resolve -> condition screen -> backstop -> persist. The ONE write path;
+// coach-chat, memory-maintenance, onboarding-plan, render & generate all use it.
 // deno-lint-ignore no-explicit-any
 export async function saveCardWithSafety(
   supabase: Supa,
@@ -1135,9 +1162,38 @@ export async function saveCardWithSafety(
   const nameToCanonical = await buildCanonicalMap(supabase, userId);
   const resolved = await resolveExercises(exercises, nameToCanonical);
 
-  const severeRows = await loadSevereRestrictions(supabase, userId);
-  const violations = checkViolations(resolved, severeRows);
-  if (violations.length > 0) return { status: "rejected", violations };
+  // ONE ledger read serves both deterministic floors (was severe-only before
+  // the 2026-07-14 live-fire fix; the condition screen needs note rows too).
+  const ledgerRows = await loadActiveLedgerRows(supabase, userId);
+
+  // Floor 1 — condition screen (postpartum core / pregnancy / osteoporosis).
+  // Runs BEFORE the severe backstop. Strips banned movements; a fully-emptied
+  // card is rejected outright. No detected condition ⇒ byte-for-byte no-op.
+  const conditions = detectConditions(ledgerRows.map((r) => ({
+    body_part: r.body_part,
+    description: r.description,
+    restriction: r.restriction_type,
+    severity: r.severity,
+    status: "active", // the query already filtered on status='active'
+  })));
+  const screen = screenExercises(conditions, resolved);
+  if (screen.removed.length > 0 && screen.allowed.length === 0) {
+    return {
+      status: "rejected",
+      violations: screen.removed.map((r) => ({ exercise: r.name, restriction: r.reason })),
+      removed: screen.removed,
+      reason: `condition safety screen removed every exercise: ${
+        screen.removed.map((r) => `${r.name} (${r.reason})`).join("; ")
+      }`,
+    };
+  }
+  const survivors = screen.allowed;
+  const removedNote = screen.removed.length > 0 ? { removed: screen.removed } : {};
+
+  // Floor 2 — severe-injury backstop (unchanged semantics; severe rows only).
+  const severeRows = ledgerRows.filter((r) => r.severity === "severe");
+  const violations = checkViolations(survivors, severeRows);
+  if (violations.length > 0) return { status: "rejected", violations, ...removedNote };
 
   const row = {
     user_id: userId,
@@ -1147,7 +1203,7 @@ export async function saveCardWithSafety(
     coach_note: card.coach_note ?? null,
     status: card.status ?? "planned",
     adapted_from: card.adapted_from ?? null,
-    exercises: resolved,
+    exercises: survivors,
   };
 
   // Each session TYPE is its own slot for the day, so a new type adds a card
@@ -1185,5 +1241,5 @@ export async function saveCardWithSafety(
     card_id = data.id;
   }
 
-  return { status: "ok", card_id, exercises: resolved };
+  return { status: "ok", card_id, exercises: survivors, ...removedNote };
 }

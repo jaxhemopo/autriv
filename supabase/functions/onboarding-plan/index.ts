@@ -55,6 +55,7 @@ import {
   buildProgramStateInsert,
   buildWeaknessPrompt,
   clampWeeks,
+  deriveSeedCardType,
   forceSplitLength,
   getUrlDryRun,
   goalModality,
@@ -455,6 +456,12 @@ serve(async (req) => {
           coach_rationale: parsed.result.coach_rationale,
         };
         card = parsed.result.today_card;
+        // Honest seed type (live-fire fix 2026-07-14): the card's workout_type
+        // is DERIVED from split[0]; the model's type is only consulted on a
+        // compound slot. Type honesty = the label matches what the system
+        // tracks — a content mismatch (e.g. conditioning movements on an
+        // 'upper' slot) is deliberately NOT corrected here.
+        if (card) card = { ...card, type: deriveSeedCardType(plan.split, card.type) };
       } else {
         warn(`plan generation fell back to skeleton: ${parsed ? parsed.error : "model unavailable"}`);
         const fb = buildFallbackPlan(days, clampWeeks(null, goal.deadline, nowIso), hasWeakness);
@@ -489,6 +496,14 @@ serve(async (req) => {
             });
             if (res.status === "ok") {
               cardSaved = true;
+              // Condition screen (safety_screen.ts inside saveCardWithSafety)
+              // may have stripped exercises the local belt didn't know about
+              // (note-severity conditions like diastasis). Log, keep the card.
+              if (res.removed?.length) {
+                warn(`condition safety screen removed: ${
+                  res.removed.map((r) => `${r.name} (${r.reason})`).join("; ")
+                }`);
+              }
             } else {
               warn(`today's card rejected by safety backstop: ${res.violations.map((v) => v.exercise).join(", ")}`);
               card = null;
