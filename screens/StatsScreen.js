@@ -10,6 +10,9 @@
 //                            goal banner from the nearest active goal
 //   2. Progression        — per-exercise "up from last time" (agent_exercise_state),
 //                            grouped Push/Pull/Legs/Hinge when a split exists
+//   2b. Big lifts         — up to 4 estimated-1RM PBs (Epley, reps capped at 15)
+//                            derived from best_logged on the SAME
+//                            agent_exercise_state read — no extra round-trip
 //   3. Readiness trend    — last 14 check-ins (readiness_check), plain Views
 //   4. Weekly reviews     — the latest weekly_reviews analysis rendered inline,
 //                            agent_episodes week summaries (+ month rollup) below,
@@ -257,6 +260,140 @@ function formatLogged(entry) {
   return null;
 }
 
+// ── Big lifts: estimated-1RM helpers (pure, module-level, testable) ─────────
+// Mirrors the backend fold (_shared/exercise_state.ts): the canonical logged
+// entry is `{top_weight, reps, felt, date}` in kg-flavoured numbers, but the
+// fold passes 2-set sessions through as a [first, last] array and `best_logged`
+// only gains its `date` annotation when it's a plain object. `best` is chosen
+// weight-first over there (strictly-heavier wins), so the PB set here is
+// "heaviest set ever", and the e1RM is computed FROM that set.
+
+// From a logged blob, pick the single set to score: arrays → the heaviest
+// entry (same pick as the fold's summaryFromLogged); everything else as-is.
+function bestSetOf(logged) {
+  if (!Array.isArray(logged)) return logged;
+  let pick = null;
+  let pickW = null;
+  for (const e of logged) {
+    const w = weightOf(e);
+    if (w != null && (pickW == null || w > pickW)) {
+      pickW = w;
+      pick = e;
+    }
+  }
+  return pick;
+}
+
+// Reps out of a set entry: `reps` (canonical) or `rep`, number or numeric
+// string. Null when missing or < 1 — a 0-rep set can't estimate anything.
+function repsOf(entry) {
+  if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  const raw = entry.reps != null ? entry.reps : entry.rep;
+  const n =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw
+        ? parseFloat(raw.replace(/[^\d.]/g, ''))
+        : NaN;
+  if (!Number.isFinite(n) || n < 1) return null;
+  return Math.floor(n);
+}
+
+// Epley estimated 1RM: weight × (1 + reps/30), rounded to nearest 0.5 kg.
+// Reps clamp at 15 — sets beyond ~15 reps are poor 1RM predictors, so the
+// estimate stops inflating there (the set still shows, the math just caps).
+// reps === 1 is the lift itself: the weight as-is.
+const E1RM_REPS_CAP = 15;
+
+function epley1RM(weight, reps) {
+  if (typeof weight !== 'number' || !Number.isFinite(weight) || weight <= 0) return null;
+  if (typeof reps !== 'number' || !Number.isFinite(reps) || reps < 1) return null;
+  const r = Math.min(Math.floor(reps), E1RM_REPS_CAP);
+  if (r === 1) return Math.round(weight * 2) / 2;
+  return Math.round(weight * (1 + r / 30) * 2) / 2;
+}
+
+// e1RM straight from a logged blob (best/prev/last). Null unless a weight > 0
+// AND reps ≥ 1 both parse — weight without reps is not a 1RM estimate.
+function e1rmOfLogged(logged) {
+  const set = bestSetOf(logged);
+  const w = weightOf(set);
+  const r = repsOf(set);
+  if (w == null || w <= 0 || r == null) return null;
+  return epley1RM(w, r);
+}
+
+// Main-lift buckets in display priority order. `plain` boosts the barbell
+// staple above accessory variants inside the same bucket — a Back Squat PB
+// outranks a heavier-e1RM Bulgarian Split Squat, because the PB card is about
+// the big four, not whichever accessory happens to score highest.
+const BIG_LIFT_BUCKETS = [
+  { key: 'squat', match: /squat/i, plain: /\b(?:back|front)\s+squat\b|^(?:barbell\s+)?squat$/i },
+  { key: 'bench', match: /bench/i, plain: /\b(?:barbell\s+)?bench\s+press\b|^bench$/i },
+  { key: 'deadlift', match: /deadlift|rdl|romanian/i, plain: /^(?:barbell\s+)?deadlift$|\bconventional\b/i },
+  { key: 'press', match: /overhead\s+press|\bohp\b|shoulder\s+press|military/i, plain: /overhead\s+press|\bohp\b/i },
+];
+
+// First matching bucket wins (priority order), with a 0/1 staple boost.
+function classifyBigLift(name) {
+  const n = String(name || '').trim();
+  if (!n) return null;
+  for (const b of BIG_LIFT_BUCKETS) {
+    if (!b.match.test(n)) continue;
+    return { bucket: b.key, plain: b.plain.test(n) ? 1 : 0 };
+  }
+  return null;
+}
+
+// Pick ≤ max rows for the Big lifts card from agent_exercise_state rows:
+//   1. candidates = rows whose best_logged parses to weight > 0 AND reps ≥ 1
+//   2. one row per main-lift bucket — staples first, then highest e1RM
+//   3. pad with the highest-e1RM leftovers (any name) up to max
+// Returns [{ex, weight, reps, e1rm, date}] — date is the fold's best_logged
+// annotation when present (arrays carry none).
+function pickBigLifts(exercises, max = 4) {
+  const cands = [];
+  (Array.isArray(exercises) ? exercises : []).forEach((ex) => {
+    const set = bestSetOf(ex?.best_logged);
+    const weight = weightOf(set);
+    const reps = repsOf(set);
+    if (weight == null || weight <= 0 || reps == null) return;
+    const e1rm = epley1RM(weight, reps);
+    if (e1rm == null) return;
+    const cls = classifyBigLift(ex?.display_name);
+    const date =
+      ex?.best_logged && typeof ex.best_logged === 'object' && !Array.isArray(ex.best_logged)
+        ? ex.best_logged.date
+        : null;
+    cands.push({
+      ex,
+      weight,
+      reps,
+      e1rm,
+      date,
+      bucket: cls ? cls.bucket : null,
+      plain: cls ? cls.plain : 0,
+    });
+  });
+
+  const picked = [];
+  BIG_LIFT_BUCKETS.forEach((b) => {
+    if (picked.length >= max) return;
+    const inBucket = cands
+      .filter((c) => c.bucket === b.key)
+      .sort((x, y) => y.plain - x.plain || y.e1rm - x.e1rm);
+    if (inBucket.length > 0) picked.push(inBucket[0]);
+  });
+  if (picked.length < max) {
+    cands
+      .filter((c) => !picked.includes(c))
+      .sort((x, y) => y.e1rm - x.e1rm)
+      .slice(0, max - picked.length)
+      .forEach((c) => picked.push(c));
+  }
+  return picked.slice(0, max);
+}
+
 // Days until a YYYY-MM-DD deadline (negative when past). Null on garbage.
 function goalDaysLeft(deadline) {
   if (typeof deadline !== 'string' || !deadline) return null;
@@ -288,6 +425,10 @@ function bucketOf(name) {
 }
 
 const BUCKET_ORDER = ['Push', 'Pull', 'Legs', 'Hinge', 'Other'];
+
+// Progression renders only the most recent rows (its pre-Big-lifts size);
+// the fetch window is wider (40) purely so the PB scan sees further back.
+const PROGRESSION_ROWS = 12;
 
 // ── Quiet fetch: any error → null, never a throw ─────────────────────────────
 
@@ -350,13 +491,15 @@ export default function StatsScreen({ navigation }) {
           .eq('status', 'active')
           .maybeSingle(),
       ),
-      // 2. Progression — most recently trained first.
+      // 2 + 2b. Progression & Big lifts share ONE read — most recently trained
+      // first. Progression renders the top PROGRESSION_ROWS; the wider window
+      // exists so the big-lift PB scan can see beyond the last few sessions.
       quietSelect('exercise state', () =>
         supabase
           .from('agent_exercise_state')
           .select('canonical_id, display_name, last_logged, prev_logged, best_logged, sessions_count, last_seen_date')
           .order('last_seen_date', { ascending: false })
-          .limit(12),
+          .limit(40),
       ),
       // 3. Readiness — last 14 check-ins.
       quietSelect('readiness', () =>
@@ -523,10 +666,14 @@ export default function StatsScreen({ navigation }) {
   // Each is { text, seed } or null; tapping pre-seeds the Coach composer
   // (nothing auto-sends — the athlete reviews the message first).
 
+  // Progression's visible slice — the 12 most recent, exactly what it showed
+  // before the fetch window widened for the PB scan.
+  const progressionExercises = exercises.slice(0, PROGRESSION_ROWS);
+
   // (a) Progression: a lift whose weight hasn't moved AND hasn't been touched
   //     in over 14 days. First match wins (list is most-recent-first).
   const stallInsight = (() => {
-    for (const ex of exercises) {
+    for (const ex of progressionExercises) {
       const lastW = weightOf(ex?.last_logged);
       const prevW = weightOf(ex?.prev_logged);
       if (lastW == null || prevW == null || lastW !== prevW) continue;
@@ -813,16 +960,16 @@ export default function StatsScreen({ navigation }) {
     // Group under movement sub-headers only when the program actually has a
     // split — and skip grouping entirely if every name falls in "Other".
     const hasSplit = Array.isArray(program?.split) && program.split.length > 0;
-    if (!hasSplit) return exercises.map(renderProgressionRow);
+    if (!hasSplit) return progressionExercises.map(renderProgressionRow);
 
     const groups = new Map();
-    exercises.forEach((ex) => {
+    progressionExercises.forEach((ex) => {
       const b = bucketOf(ex?.display_name);
       if (!groups.has(b)) groups.set(b, []);
       groups.get(b).push(ex);
     });
     const buckets = BUCKET_ORDER.filter((b) => groups.has(b));
-    if (buckets.every((b) => b === 'Other')) return exercises.map(renderProgressionRow);
+    if (buckets.every((b) => b === 'Other')) return progressionExercises.map(renderProgressionRow);
 
     return buckets.map((b) => (
       <View key={b}>
@@ -839,6 +986,79 @@ export default function StatsScreen({ navigation }) {
       <View>
         {renderProgressionBody()}
         <InsightRow insight={stallInsight} />
+      </View>
+    );
+
+  // ── 2b. Big lifts — estimated-1RM PBs from best_logged ──
+
+  const bigLifts = pickBigLifts(exercises);
+
+  // (d) Big lifts: one estimated-1RM slip (last session's e1RM below the one
+  //     before it). Max one — first picked lift wins.
+  const pbSlipInsight = (() => {
+    for (const row of bigLifts) {
+      const lastE = e1rmOfLogged(row.ex?.last_logged);
+      const prevE = e1rmOfLogged(row.ex?.prev_logged);
+      if (lastE == null || prevE == null || lastE >= prevE) continue;
+      const name = row.ex.display_name;
+      return {
+        text: `${name} est. 1RM slipped — ask the coach why`,
+        seed: `My ${name} estimated 1RM slipped last session — why might that be?`,
+      };
+    }
+    return null;
+  })();
+
+  // Trend beside the PB number: last vs prev session e1RM (the same pair the
+  // Progression deltas compare). Up uses the theme success green — never more
+  // gold, the hero number keeps the only glow — down stays muted, no red.
+  const renderBigLiftTrend = (ex) => {
+    const lastE = e1rmOfLogged(ex?.last_logged);
+    const prevE = e1rmOfLogged(ex?.prev_logged);
+    if (lastE == null || prevE == null || lastE === prevE) return null;
+    const up = lastE > prevE;
+    return (
+      <Text style={[styles.bigLiftDelta, { color: up ? colors.success : colors.textSecondary }]}>
+        {up ? `▲ +${trimNum(lastE - prevE)}` : `▼ ${trimNum(prevE - lastE)}`}
+      </Text>
+    );
+  };
+
+  const renderBigLiftRow = (row, i) => {
+    const when = fmtShortDate(row.date);
+    return (
+      <View
+        key={row.ex?.canonical_id || `${row.ex?.display_name}-${i}`}
+        style={[styles.progRow, i > 0 && rowDivider]}
+      >
+        <View style={styles.progLeft}>
+          <Text style={[styles.progName, { color: colors.text }]} numberOfLines={1}>
+            {row.ex?.display_name || 'Exercise'}
+          </Text>
+          <Text style={[styles.progBest, { color: colors.textSecondary }]} numberOfLines={1}>
+            {`${trimNum(row.weight)}kg × ${row.reps}${when ? ` · ${when}` : ''}`}
+          </Text>
+        </View>
+        <View style={styles.bigLiftRight}>
+          <View style={styles.bigLiftValueRow}>
+            {renderBigLiftTrend(row.ex)}
+            <Text style={[styles.bigLiftValue, { color: colors.text }]}>
+              {`${trimNum(row.e1rm)}kg`}
+            </Text>
+          </View>
+          <Text style={[styles.bigLiftCaption, { color: colors.textSecondary }]}>est 1RM</Text>
+        </View>
+      </View>
+    );
+  };
+
+  const renderBigLifts = () =>
+    bigLifts.length === 0 ? (
+      <EmptyLine text="PBs appear once you log weights on your cards." />
+    ) : (
+      <View>
+        {bigLifts.map(renderBigLiftRow)}
+        <InsightRow insight={pbSlipInsight} />
       </View>
     );
 
@@ -1103,6 +1323,7 @@ export default function StatsScreen({ navigation }) {
 
   const sections = [
     { key: 'progression', label: 'Progression', body: renderProgression },
+    { key: 'big-lifts', label: 'Big lifts', body: renderBigLifts },
     { key: 'readiness', label: 'Readiness', body: renderReadiness },
     { key: 'reviews', label: 'Weekly reviews', body: renderReviews },
     { key: 'goals', label: 'Goals', body: renderGoals },
@@ -1363,6 +1584,32 @@ const styles = StyleSheet.create({
     fontWeight: type.label.fontWeight,
     minWidth: space.xxl,
     textAlign: 'right',
+  },
+
+  // ---- 2b. Big lifts — est-1RM PB rows (share the progRow shell) ----
+  bigLiftRight: {
+    alignItems: 'flex-end',
+  },
+  bigLiftValueRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: space.sm,
+  },
+  bigLiftValue: {
+    fontSize: 19, // PB number — between heading (18) and title (24); prominent, never gold
+    fontWeight: '600',
+    ...TABULAR,
+  },
+  bigLiftCaption: {
+    fontSize: 10, // micro caption — below token scale
+    fontWeight: '600',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    marginTop: 1,
+  },
+  bigLiftDelta: {
+    ...type.caption,
+    ...TABULAR,
   },
 
   // ---- 3. Readiness ----
