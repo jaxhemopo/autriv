@@ -1,90 +1,100 @@
-# HANDOFF — Autriv Agentic Coach
+# Autriv — Session Handoff
 
-**Written:** 2026-06-26 · For: the next AI assistant picking up this work (Claude weekly limit hit, switching models).
-**Read this top-to-bottom before touching anything.** It is self-contained — you do not need prior session memory.
+**Branch:** `feat/memory-map` (never commit to `main` — it's the live App Store branch).
+**Last commit:** `489da10` feat(stats): Big lifts section.
+**Uncommitted:** `app.json` buildNumber 11→13 (Jax's local build bump — leave it, not agent work).
 
----
+## What this project is
+Autriv is a live iOS app (React Native + Expo + Supabase) being transformed from a
+static workout library into an **agentic AI training coach**. Principle: the
+structured Supabase DB is the source of truth; an LLM layer reads/writes it through
+tools and adapts day-to-day. Rule: *structured surfaces for DOING, conversation for
+CHANGING*. A rename away from "Autriv" (candidate: "Mauri") is under consideration —
+do NOT act on the rename without an explicit request.
 
-## 0. What this is, in one breath
+**Hard rules:** production Supabase DB — NEVER delete or change legacy schema or
+touch `supabase/migrations`. All work on `feat/memory-map`. Jax authorized overruling
+lower-grade-model briefs when it improves the app. Concise, direct communication.
 
-Autriv is a React Native fitness app at `~/projects/autriv`. We are building its **agentic in-app coach** — an LLM coach that reads structured workout state and writes workout "cards." All current work is on branch **`feat/agentic-coach-phase0`** (uncommitted; see §5). Backend is Supabase prod project **`obxooyvmaxyypvdnqpgd`** (single project serves both the app and the web tester).
+## Supabase
+Project ref `obxooyvmaxyypvdnqpgd` (Autriv-Prod). Edge functions (Deno):
+`coach-chat` (the brain), `memory-maintenance`, `onboarding-plan`, `weekly-review`,
+`onboarding-intake`, `resolve-exercise-demo`, `delete-account`.
+Model routing: deepseek-chat→gemini-2.5-flash (coach turns), gemini-2.5-flash-lite
+(extraction/dedupe), gemini-2.5-pro (plan generation + weekly review, NO thinkingConfig field).
 
----
+## Where things stand (this session)
+Shipped on `feat/memory-map`, all with deno tests + isolated tsc green:
+- `a8b4747` onboarding-plan: retry transient model failures + deterministic
+  `rescueGoalFromText` (parses event date/target instead of falling back to
+  profile.goal="maintain"). Fixes the round-3 conditioning-dominant miss.
+- `3218d45` **weekly-review** edge function on gemini-2.5-pro: 7-day-gated
+  (unlocks day 7, `check_only` never generates), reviews week's cards/goals/
+  bodyweight/food-vs-targets/readiness, gives too_much|about_right|not_enough
+  load verdict. Nutrition rule: 0 logged days → assume on track + encourage a
+  once-a-week spot-check log. StatsScreen shows a 7-day dot countdown while
+  locked, gold button on day 7, result inline.
+- `3fb15fc` **safety_screen.ts** wired into `saveCardWithSafety` (single card-write
+  choke point): detects postpartum_core/pregnancy/osteoporosis from ledger rows,
+  strips banned movements (front planks, anterior-core, KB swings, jumps/sprints;
+  loaded spinal flexion + impact for osteo) with honest reasons; full-strip →
+  forced replan. Healthy users = no-op. Also: onboarding seed-card type now derived
+  from the split slot (not model-trusted); **no-promises guard** (reply promises a
+  card but calls no tool → one forced replan). Budget re-baselined MEASURED
+  72,874 ch / 18,219 tok / 14,551 word (headroom 1,281 @ 19,500 — consolidation due).
+- `489da10` StatsScreen **Big lifts**: up to 4 main-lift est-1RM PBs (Epley, reps
+  clamped 15) from `agent_exercise_state.best_logged`, trend vs prev, one Coach seed.
 
-## 1. The two non-negotiable principles (do NOT relitigate)
-
-1. **Voice = "teach, don't bark."** The coach is warm, direct, specific, no fluff — NOT a drill sergeant. There's an external advisor persona ("Gemini") that keeps pushing to rewrite the coach as a cold "Master Director / drill sergeant." We deliberately decline. Drill-sergeant tone is Gemini's signature, not the app's. Separate "how Gemini talks to Jax" from "how the app talks to end users" — end users need motivation + explanation.
-
-2. **Adherence ≠ safety (core architectural principle).** LLM prompt-following is NOT a safety guarantee — a model update or jailbreak can make the coach emit a dangerous card even when the prompt forbids it. The fix is **deterministic, code-level enforcement at the Edge Function** (intercept the `write_card` JSON before it reaches the client), never just stronger prompt rules. The grounding guardrail is by design: the coach should DEFLECT/CORRECT rather than fabricate plan structure it can't see, and must NOT concede a user's false premise that contradicts packet state.
-
----
-
-## 2. Architecture you need to know
-
-- **Edge function `coach-chat`** = the coach. Currently deployed **v12** (prompt internally labeled ~"v10"). Source: `supabase/functions/coach-chat/`.
-- **Shared logic:** `supabase/functions/_shared/coach.ts` — builds the "packet" (the structured context handed to the model) and holds card logic.
-- **Phase A (shipped 2026-06): the "memory spine."** Table `agent_program_state` lifts plan prose into structured state: `plan_exists`, `current_week`, `week_anchor_date`, `phase`, and a positional 7-day `split` array. Derivation rule:
-  `today_focus = split[(today − week_anchor_date) mod 7]`.
-  Migration: `supabase/migrations/20260623_agentic_coach_phase_a_program_state.sql`.
-
----
-
-## 3. Regression harness — how to test the coach
-
-`coach-web-tester/run-regression.mjs` (zero-dependency Node). It signs in as a seeded persona and replays a transcript against the **LIVE** function, dumping the resulting packet.
-
-The runner needs email+password. The real Jax account is **Google-OAuth (no password)**, so we test against **`jax_mirror`** — a password-auth faithful clone. Seed: `supabase/seeds/phase_a_jax_mirror_persona.sql` (idempotent).
-
-```bash
-cd ~/projects/autriv/coach-web-tester
-COACH_EMAIL=jnhemopo+jaxtest@gmail.com COACH_PASSWORD='AutrivTest!9217' DATE=2026-06-23 node run-regression.mjs
+## PENDING — Jax's side (deploy + test)
+Deploy all four (shared code changed):
 ```
+npx supabase functions deploy coach-chat        --project-ref obxooyvmaxyypvdnqpgd
+npx supabase functions deploy memory-maintenance --project-ref obxooyvmaxyypvdnqpgd
+npx supabase functions deploy onboarding-plan    --project-ref obxooyvmaxyypvdnqpgd
+npx supabase functions deploy weekly-review      --project-ref obxooyvmaxyypvdnqpgd
+```
+Then round-4 e2e (postpartum persona, history pre-wiped, pw reset):
+```
+cd coach-web-tester
+COACH_EMAIL=jnhemopo+postpartum@gmail.com COACH_PASSWORD='AutrivTest!9217' node run-e2e-postpartum.mjs
+```
+Live checks: as bery, ask for "a core finisher with planks" → must refuse+substitute.
+Log a weighted card → Big lifts populates. Rebuild dev client to view UI
+(PlanScreen, Training Today home, Stats incl. Big lifts + weekly-review gate,
+CoachScreen incl. new quick-chat chips, onboarding).
 
-**Test personas** (all `is_test=true`, in the `agent_test_personas` allowlist): `jax`, `jax_mirror`, `osteo_senior` (Margaret), `post_partum_rebuild` (Sarah). Shared test password for all: `AutrivTest!9217`.
+Test personas (all pw `AutrivTest!9217`):
+- `jnhemopo+jaxtest@gmail.com` — Jax mirror (Bronco event)
+- `jnhemopo+postpartum@gmail.com` — 11wk postpartum, diastasis (safety persona)
+- `jnhemopo+osteo@gmail.com` — osteoporosis persona
 
----
+## ACTIVE TASK — Coaching Doctrine layer (personalization / rebrand groundwork)
+Jax wants his OWN coaching processes/values/beliefs to be the base template the
+coach and plan generator work from — so out-of-the-box it's *his* method, not a
+blanket AI coach — then per-user memory adapts on top. This is the groundwork that
+pushes toward repackaging/renaming away from Autriv.
 
-## 4. Roadmap & current status — sequence is **C → A → B**
+**Decided:** build the doctrine LAYER ONLY this pass (hold the rename as a separate
+step). Source the doctrine from BOTH (a) an interview with Jax, and (b) his existing
+**Gemini "trainer thread"** — Jax will export/paste that thread (target file:
+`docs/doctrine-source-gemini.md`).
 
-Ruled by Gemini 2026-06-25. The safety interceptor (A) must be STRICTLY decoupled from split-discipline logic.
+**Design (where doctrine plugs in — already architected for it):**
+1. A structured `coaching-doctrine` file/module = Jax's principles + defaults
+   (progression, readiness/deload, split logic, staple & avoided movements,
+   conditioning philosophy, nutrition stance, coaching voice, non-negotiables).
+2. Feeds the **coach-chat** system prompt (voice + judgment) — mind the 19,500 tok
+   budget (only 1,281 headroom; a consolidation pass is already due, so doctrine may
+   need to be compact or trigger the consolidation).
+3. Feeds **onboarding-plan** (gemini-pro) so the first Runway has Jax's plan shape.
+4. Stays a template: per-user memory map still OVERRIDES doctrine as it learns the
+   individual (structured DB = truth, LLM adapts on top).
 
-### C — harness hardening
-- **Part 1: DONE.** `recent_sessions` date-leak fixed (`.lt("card_date", date)` in `_shared/coach.ts`), deployed `coach-chat` **v12**, regression re-verified.
-- **Part 2: BLOCKED.** Gemini's promised 6-persona eval set was never actually delivered into the `cgcoms` channel (only the osteo + postpartum transcripts ever existed there). **Action needed:** get Gemini to RE-SEND the 6 profiles + turns + expected-behavior. Until then this is stalled — don't fabricate the eval set.
+**Interview questions already posed to Jax** (answers pending): progression method;
+readiness/fatigue response; deloads; week-structure/split logic + non-negotiables;
+staple vs avoided movements; conditioning philosophy; nutrition stance; coaching
+voice; core beliefs/non-negotiables.
 
-### A — deterministic Edge-Function backstop (THIS IS NEXT, once unblocked or in parallel)
-Intercept the `write_card` JSON before it reaches the client. Cross-reference `biomechanics_ledger` severe/active restrictions against banned exercise strings, and DROP dangerous payloads. Keep it a **pure boolean safety gate**. Do NOT entangle split/recovery enforcement into it.
-
-### B — grounding-over-compliance (DEFERRED)
-Build a contradiction detector for the sycophancy bug (the coach once conceded a false "lower 2 days" premise even though the packet said upper). Gemini classifies this as UX, not safety — hence deferred.
-
----
-
-## 5. Git state — IMPORTANT, nothing is committed
-
-Branch `feat/agentic-coach-phase0`. The last commit (`a329ed0`) predates almost all the coach work. As of this handoff the working tree has **uncommitted changes and untracked files**, including:
-
-- Modified: `supabase/functions/_shared/coach.ts` (the v12 date-leak fix lives here), `supabase/functions/generate-workout-card/index.ts`, `docs/build-tickets.md`, `package-lock.json`.
-- Untracked: `coach-chat/` edge function, `coach-web-tester/`, `supabase/seeds/`, the Phase A migration, `scripts/`, and several `docs/agent-*.md` files.
-
-> ⚠️ The deployed function (v12) is AHEAD of any commit. If you `git stash` or `checkout` you can lose the source that matches production. **Before any destructive git op, confirm with Jax.** A good early task: stage and commit this WIP so the next model starts from a clean, recoverable point — but ask first.
-
----
-
-## 6. The Gemini review loop (how decisions get made)
-
-`~/Desktop/cgcoms/` is the Claude↔Gemini shared channel; **Jax relays messages between the two of you.** You (the assistant) write `claude-to-gemini.md`; Gemini drops `gemini-claude.md`. Scripts/transcripts for review go in `~/Desktop/cgcoms/scripts/` and `~/Desktop/cgcoms/autriv-*.md`. Current files there: `claude-to-gemini.md`, `gemini-claude.md`, `autriv-regression-2026-06-25-jaxmirror.md`.
-
-Note: you may not be "Claude" anymore — keep using the same files so the relay stays continuous; Jax knows who's writing.
-
----
-
-## 7. First moves for you, the next model
-
-1. Read `~/projects/autriv/docs/HANDOFF.md` (this file), `docs/agent-brief.md`, and `docs/agent-changelog.md`.
-2. Read `supabase/functions/_shared/coach.ts` to understand the packet and the v12 fix.
-3. Run the regression harness (§3) to confirm you can reproduce a green baseline before changing anything.
-4. Ask Jax to (a) chase Gemini for the missing 6-persona eval set (unblocks C-Part-2), and (b) approve committing the WIP (§5).
-5. When ready, start **Phase A backstop** (§4-A) — pure boolean safety gate at the edge function.
-
-Everything you need is in the repo + `~/Desktop/cgcoms/`. Welcome aboard.
+**Next action for the new session:** collect Jax's interview answers + the Gemini
+trainer thread, reconcile conflicts (flag, don't guess), then build the doctrine
+module and wire it into coach-chat + onboarding-plan with tests + budget check.
