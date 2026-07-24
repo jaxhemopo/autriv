@@ -10,6 +10,7 @@
 // `deno test --no-config supabase/functions/onboarding-plan/pure.test.ts`.
 
 import { safeParseDecision } from "../_shared/decision_parse.ts";
+import { planDoctrineBlock } from "../_shared/coaching_doctrine.ts";
 
 // ── Constants (single source of truth, regression-pinned by tests) ───────────
 
@@ -860,6 +861,8 @@ OUTPUT — respond with ONLY a JSON object (no prose, no markdown fence) with th
         Volume: <sets x reps or time>
         Execution: <key cue>
         Rest: <rest between sets>
+
+${planDoctrineBlock()}
 
 HARD RULES:
 - Output is JSON only. No prose outside the JSON.

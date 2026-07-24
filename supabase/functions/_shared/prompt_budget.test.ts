@@ -119,24 +119,28 @@ const TOKENS_COMBINED  = approxTokens(COMBINED);
 const TOKENS_WORD_PROMPT   = approxTokensWordBased(PROMPT);
 const TOKENS_WORD_COMBINED = approxTokensWordBased(COMBINED);
 
-// Budget: 10% headroom on the chars/4 combined estimate.
-// 70,981 chars / 4 = 17,746 tokens baseline → 19,520 with 10% headroom.
-// Rounded to 19,500. NOTE: the prompt has grown 30% since cycle 37 —
-// schedule a consolidation pass before the next feature section lands.
-const MAX_PROMPT_TOKENS = 19_500;
+// Budget: raised 19,500 → 20,000 on 2026-07-23 for the COACH DOCTRINE expansion
+// (voice rewrite + staple movements + core beliefs — intentional, Jax-specified
+// content). The chars/4 combined baseline is now 18,562 tokens (headroom 1,438).
+// The actual context window (64k for DeepSeek V3) is never at risk; this gate is
+// an anti-bloat guard. NOTE: a consolidation pass is now OVERDUE — trim redundancy
+// before the next feature section rather than raising this ceiling again.
+const MAX_PROMPT_TOKENS = 20_000;
 
 // Historical baselines — documented for future reference. Re-baselined
-// 2026-07-14 for the NO PROMISES rule (one line in the RULES list; the
-// deterministic promise-replan enforcement lives in code, not the prompt).
-// MEASURED via the node-replicated extraction of buildSystemPrompt +
-// COACHING_RULES — never guessed (a previous session wrote guessed values
-// and they were wrong).
-// Previous baselines: 72,765 / 18,192 / 14,523 (2026-07-13, compound split-day
-// rule); 62,980 / 15,745 / 12,634 (2026-07-03 second); 59,729 / 14,933 /
-// 12,005 (B-020, cycle 37).
-const BASELINE_COMBINED_CHARS  = 72_874;   // NO PROMISES rule (2026-07-14)
-const BASELINE_COMBINED_TOKENS = 18_219;   // chars/4 (headroom 1,281 @ 19,500 — consolidation pass due)
-const BASELINE_WORD_TOKENS     = 14_551;   // words*1.3
+// 2026-07-23 for the COACH DOCTRINE expansion (voice rewrite to the "performance
+// auditor" style + staple movements + core beliefs inlined in buildSystemPrompt;
+// the detailed numeric plan-shape defaults live in _shared/coaching_doctrine.ts
+// and feed onboarding-plan, which is NOT budget-gated). MEASURED via the deno
+// extraction of buildSystemPrompt + COACHING_RULES — never guessed (a previous
+// session wrote guessed values and they were wrong).
+// Previous baselines: 73,556 / 18,389 / 14,697 (2026-07-23, doctrine v1 @ 19,500);
+// 72,874 / 18,219 / 14,551 (2026-07-14, NO PROMISES rule); 72,765 / 18,192 /
+// 14,523 (2026-07-13, compound split-day rule); 62,980 / 15,745 / 12,634
+// (2026-07-03 second); 59,729 / 14,933 / 12,005 (B-020, cycle 37).
+const BASELINE_COMBINED_CHARS  = 74_245;   // COACH DOCTRINE expansion (2026-07-23)
+const BASELINE_COMBINED_TOKENS = 18_562;   // chars/4 (headroom 1,438 @ 20,000)
+const BASELINE_WORD_TOKENS     = 14_824;   // words*1.3
 
 // -----------------------------------------------------------------------------
 // Tests
@@ -196,7 +200,7 @@ Deno.test("prompt budget: COACHING_RULES is appended at both decide() call sites
 
 Deno.test("prompt budget: budget headroom is sufficient for typical section additions", () => {
   // A typical new section (e.g. 300-word AWARE block) adds ~390 tokens @ chars/4.
-  // Budget headroom = MAX_PROMPT_TOKENS - current = ~1,567 tokens.
+  // Budget headroom = MAX_PROMPT_TOKENS - current = ~1,438 tokens.
   // This is sufficient for several new sections before the budget trips.
   const headroom = MAX_PROMPT_TOKENS - TOKENS_COMBINED;
   assert(

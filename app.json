@@ -50,7 +50,7 @@
       "**/*"
     ],
     "ios": {
-      "buildNumber": "11",
+      "buildNumber": "13",
       "bundleIdentifier": "com.autriv.app",
       "infoPlist": {
         "NSCameraUsageDescription": "This app uses the camera to scan barcodes and analyze food photos for nutrition tracking.",
