@@ -6,6 +6,10 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+// Server-side allowlist so an authenticated client can't pass an arbitrary
+// (expensive) model and run up the OpenAI bill.
+const ALLOWED_MODELS = ['gpt-4o', 'gpt-4o-mini'];
+
 // Start the server
 serve(async (req) => {
   // Handle CORS preflight
@@ -45,6 +49,14 @@ serve(async (req) => {
       });
     }
 
+    // Reject any model not on the allowlist (prevents budget abuse).
+    if (!ALLOWED_MODELS.includes(model)) {
+      return new Response(JSON.stringify({ error: 'Unsupported model' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     // Get API key from environment (secure)
     const openaiApiKey = Deno.env.get('OPENAI_API_KEY');
     if (!openaiApiKey) {
@@ -72,10 +84,11 @@ serve(async (req) => {
     });
 
     if (!openaiResponse.ok) {
+      // Log the upstream detail server-side only; don't leak it to the client.
       const errorData = await openaiResponse.text();
+      console.error('openai-vision: OpenAI API call failed', openaiResponse.status, errorData);
       return new Response(JSON.stringify({
-        error: 'OpenAI API call failed',
-        details: errorData,
+        error: 'AI request failed',
         status: openaiResponse.status,
       }), {
         status: openaiResponse.status,
@@ -91,9 +104,9 @@ serve(async (req) => {
     });
 
   } catch (error) {
+    console.error('openai-vision: internal error', error);
     return new Response(JSON.stringify({
       error: 'Internal server error',
-      details: error.message,
     }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
