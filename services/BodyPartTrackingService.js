@@ -62,7 +62,6 @@ export class BodyPartTrackingService {
     'front squat': ['quads', 'glutes'],
     'hack squat': ['quads', 'glutes'],
     'smith squat': ['quads', 'glutes'],
-    'leg press': ['quads', 'glutes'],
   };
 
   static async trackWorkoutBodyParts(workoutData) {

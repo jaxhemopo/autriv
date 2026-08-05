@@ -1059,7 +1059,7 @@ export const useTrainingScreenData = (navigation) => {
     }, [libraryTab]);
 
     return {
-        isDarkMode, colors, loading, favoriteWorkouts, plannedWorkouts, calendarDays,
+        isDarkMode, colors, loading, favoriteWorkouts, plannedWorkouts, calendarDays, setCalendarDays,
         showWorkoutMenu, setShowWorkoutMenu, selectedWorkout, setSelectedWorkout,
         showFolderSelectionModal, setShowFolderSelectionModal, showFolderModal, setShowFolderModal,
         showDatePickerModal, setShowDatePickerModal, selectedDate, setSelectedDate,

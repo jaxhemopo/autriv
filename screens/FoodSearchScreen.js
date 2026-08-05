@@ -968,9 +968,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginTop: 10,
   },
-  searchingText: {
-    fontSize: 14,
-  },
   resultsSection: {
     flex: 1,
     paddingHorizontal: 20,

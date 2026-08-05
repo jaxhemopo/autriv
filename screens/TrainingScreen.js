@@ -54,7 +54,7 @@ const formatDuration = (seconds) => {
 const TrainingScreen = ({ navigation }) => {
   const insets = useSafeAreaInsets() || { top: 0, bottom: 0, left: 0, right: 0 };
   const {
-    isDarkMode, colors, loading, favoriteWorkouts, plannedWorkouts, calendarDays,
+    isDarkMode, colors, loading, favoriteWorkouts, plannedWorkouts, calendarDays, setCalendarDays,
     showWorkoutMenu, setShowWorkoutMenu, selectedWorkout, setSelectedWorkout,
     showFolderSelectionModal, setShowFolderSelectionModal, showFolderModal, setShowFolderModal,
     showDatePickerModal, setShowDatePickerModal, selectedDate, setSelectedDate,
@@ -1515,27 +1515,6 @@ const styles = StyleSheet.create({
     marginBottom: 16,
     borderWidth: 1,
     overflow: 'hidden',
-  },
-  activeProgramDayText: {
-    fontSize: 18,
-    fontWeight: '700',
-    marginBottom: 4,
-  },
-  activeProgramName: {
-    fontSize: 14,
-    fontWeight: '500',
-  },
-  progressBar: {
-    height: 6,
-    borderRadius: 3,
-    overflow: 'hidden',
-    backgroundColor: '#333333',
-    marginBottom: 4,
-  },
-  progressText: {
-    fontSize: 12,
-    fontWeight: '500',
-    color: '#AAAAAA',
   },
   activeProgramHeader: {
     flexDirection: 'row',
