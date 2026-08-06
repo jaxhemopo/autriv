@@ -3,6 +3,9 @@ import { Platform, NativeModules, AppState, AppStateStatus } from 'react-native'
 import { supabase } from '../supabaseClient';
 import { AchievementService } from '../services/AchievementService';
 
+import { HealthValue, HealthKitPermissions } from 'react-native-health';
+import { initialize, requestPermission, readRecords } from 'react-native-health-connect';
+
 // Fix: Use require for CommonJS module + Manual Patch for New Architecture
 const AppleHealthKit = require('react-native-health');
 
@@ -13,9 +16,6 @@ if (Platform.OS === 'ios' && !AppleHealthKit.initHealthKit && NativeModules.Appl
     AppleHealthKit.Constants = NativeModules.AppleHealthKit.Constants;
     AppleHealthKit.getSamples = NativeModules.AppleHealthKit.getSamples;
 }
-
-import { HealthValue, HealthKitPermissions } from 'react-native-health';
-import { initialize, requestPermission, readRecords } from 'react-native-health-connect';
 
 export interface ExternalActivity {
     type: string;
@@ -74,7 +74,7 @@ export const useStepCount = (): StepCountData => {
                         includeManuallyAdded: true,
                     };
 
-                    HealthKit.getStepCount(stepOptions, (stepErr: Object, stepResult: HealthValue) => {
+                    HealthKit.getStepCount(stepOptions, (stepErr: object, stepResult: HealthValue) => {
                         if (!stepErr) {
                             setSteps(stepResult.value);
                         }
@@ -90,7 +90,7 @@ export const useStepCount = (): StepCountData => {
 
                     // Use getAnchoredWorkouts for actual HKWorkout objects
                     if (HealthKit.getAnchoredWorkouts) {
-                        HealthKit.getAnchoredWorkouts(workoutOptions, (workoutErr: Object, response: any) => {
+                        HealthKit.getAnchoredWorkouts(workoutOptions, (workoutErr: object, response: any) => {
                             // response is { anchor: string, data: [...] } or just [...] depending on version, usually { data: ... }
                             if (workoutErr) {
                                 console.error('Error fetching workouts (anchored):', workoutErr);
