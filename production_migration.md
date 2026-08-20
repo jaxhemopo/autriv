@@ -1,11 +1,11 @@
 # Production Migration Plan: Dev -> Prod 🚀
 
-This guide outlines the steps to clone your current development Supabase project (`trueform-dev`) to a new, clean "Production" project (`trueform-prod`) for Apple submission.
+This guide outlines the steps to clone your current development Supabase project (`autriv-dev`) to a new, clean "Production" project (`autriv-prod`) for Apple submission.
 
 ## Phase 1: Create Production Project
 1.  Log in to the [Supabase Dashboard](https://supabase.com/dashboard).
 2.  Click **"New Project"**.
-3.  **Name**: `TrueForm` (or `Autriv` - whatever the public app name is).
+3.  **Name**: `Autriv` (the public app name).
 4.  **Region**: Choose the same region as your dev project (e.g., US East) for best latency match.
 5.  **Plan**: Select **Free** (Tier limits: 500MB database, 1GB file storage, 50k monthly active users - ample for launch).
 6.  **Password**: Generate a strong database password and **save it safely**. You will need this for the migration commands.
